@@ -1,13 +1,19 @@
 // ==UserScript==
 // @name        WME URComments-Enhanced
 // @namespace   https://greasyfork.org/users/166843
-// @version     2026.09.22.01
+// @version     2026.12.15.01
 // @description URComments-Enhanced (URC-E) handle WME update requests more quickly and efficiently. Also adds many UR filtering options, ability to change the markers, and more!
 // @grant       GM_xmlhttpRequest
-// @match       *://*.waze.com/*editor*
-// @exclude     *://*.waze.com/user/editor*
+// @match       https://beta.waze.com/*editor*
+// @match       https://www.waze.com/*editor*
+// @exclude     https://www.waze.com/*user/*editor/*
+// @exclude     https://www.waze.com/discuss/*
+// @exclude     https://www.waze.com/editor/sdk/*
+// @exclude     https://beta.waze.com/editor/sdk/*
 // @require     https://greasyfork.org/scripts/24851-wazewrap/code/WazeWrap.js
+// @require     https://cdn.jsdelivr.net/npm/@turf/turf@7/turf.min.js
 // @author      dBsooner
+// @contributors  daveacincy
 // @license     MIT/BSD/X11
 // @connect     greasyfork.org
 // @connect     sheets.googleapis.com
@@ -17,7 +23,7 @@
 // @updateURL https://update.greasyfork.org/scripts/375430/WME%20URComments-Enhanced.meta.js
 // ==/UserScript==
 
-/* global unsafeWindow, GM_info, GM_xmlhttpRequest, I18n, OpenLayers, trustedTypes W, WazeWrap */
+/* global I18n, trustedTypes W, WazeWrap, turf */
 
 /*
  * Original concept and code for URComments (URC) was written by rickzabel and licensed under MIT/BSD/X11.
@@ -66,6 +72,9 @@
         _restoreTab,
         _restoreTabPosition,
         _wmeUserId = null,
+        _wmeUserName = '',
+        _wmeUserRank = '?',
+        _isImperial,
         _initUrIdInUrlObserver,
         // 2024.03.21: Let's just remove the needUrId safety net for now. This will keep the script "working" if something else breaks when looking for the URID.
         // _needUrId = false,
@@ -75,6 +84,15 @@
         _policyTrustedHTML,
         _policyUntrustedHTML;
 
+    let DOM_SEND_BUTTON      = '.overlay-container .problem-edit div[class^="container"] .body .conversation form[class^="newCommentForm"] wz-button[class^="sendButton"]',
+        DOM_COMMENT_LIST     = '.overlay-container .problem-edit div[class^="container"] .body .conversation div[class^="conversationView"] wz-list',
+        DOM_NEW_COMMENT_TEXT = '.overlay-container .problem-edit div[class^="container"] .body .conversation wz-textarea',
+        DOM_NEW_COMMENT_FORM = '.overlay-container .problem-edit div[class^="container"] .body .conversation form[class^="newCommentForm"]',
+        DOM_COMMENT_TITLE    = '.overlay-container .problem-edit div[class^="container"] .body .conversation div[class^="commentTitle"]',
+        DOM_CTL_CONTAINER    = '.overlay-container .problem-edit .actions .content form[class^="controlsContainer"]',
+        DOM_SPAN_DATE        = 'span[class^="date"]',
+        DOM_CLOSE_BUTTON     = '.overlay-container wz-button[aria-label="Close"]';
+
     // eslint-disable-next-line no-nested-ternary
     const _SCRIPT_SHORT_NAME = `URC-E${(GM_info.script.name.includes('beta') ? ' β' : GM_info.script.name.includes('(DEV)') ? ' Ω' : '')}`,
         _SCRIPT_LONG_NAME = GM_info.script.name,
@@ -82,12 +100,12 @@
         _IS_BETA_VERSION = _SCRIPT_SHORT_NAME.includes('β'),
         _SCRIPT_AUTHOR = GM_info.script.author,
         _PROD_DL_URL = 'https://greasyfork.org/scripts/375430-wme-urcomments-enhanced/code/WME-URComments-Enhanced.user.js',
-        _FORUM_URL = 'https://www.waze.com/forum/viewtopic.php?f=819&t=275608',
+        _FORUM_URL = 'https://www.waze.com/discuss/t/script-urcomments-enhanced-urc-e/193648',
         _SETTINGS_STORE_NAME = 'WME_URC-E',
         _BETA_DL_URL = 'YUhSMGNITTZMeTluY21WaGMzbG1iM0pyTG05eVp5OXpZM0pwY0hSekx6TTNOelEyTkMxM2JXVXRkWEpqYjIxdFpXNTBjeTFsYm1oaGJtTmxaQzFpWlhSaEwyTnZaR1V2VjAxRkxWVlNRMjl0YldWdWRITXRSVzVvWVc1alpXUXVkWE5sY2k1cWN3PT0=',
         _ALERT_UPDATE = true,
         _SCRIPT_VERSION = GM_info.script.version.toString(),
-        _SCRIPT_VERSION_CHANGES = ['FIX: WME compatibility.'],
+        _SCRIPT_VERSION_CHANGES = ['FIX: WME Compatibility.','CHANGE: More efficient fetch of UR details.','FIX: Wait for data ready before checking auto reminders, etc.','CHANGE: More SDK migration.'],
         _MIN_VERSION_AUTOSWITCH = '2019.01.11.01',
         _MIN_VERSION_COMMENTLISTS = '2018.01.01.01',
         _MIN_VERSION_COMMENTS = '2019.03.01.01',
@@ -97,6 +115,8 @@
         _LOAD_BEGIN_TIME = performance.now(),
         _STATIC_ONLY_USERS = ['itzwolf'],
         _IGNORED_USER_IDS = [2218201706], //Map_Team
+        _IGNORED_USER_NAMES = ['Map_Team'],
+        _REPORTER_USER_NAME = 'admin',
         _URCE_API_KEY = 'UVVsNllWTjVRVEo0VDJWVlptOXdSSEZvUWpoeU9HVnpSV0V5UVMxSE1GZzJORlZOY2pGag==',
         _URCE_SPREADSHEET_ID = 'TVdGV1MwSlBkMnBaYlU4NE9IZzVObVpKU0hSSlVXZEJkMDFoUTFaZlRtWnJiSFpRY1dZd1NqQndlbEU9',
         _fetchHeaders = { 'Content-Type': 'application/json', Referer: 'https://www.waze.com' },
@@ -105,24 +125,24 @@
         _commentLists = [],
         _currentArea = { country: undefined, state: undefined },
         _defaultComments = {
-            dr: { commentNum: null, urNum: 98 }, // Default reminder
-            dc: { commentNum: null, urNum: 99 }, // Default closed / not identified
-            it: { commentNum: null, urNum: 6 }, // Incorrect turn
-            ia: { commentNum: null, urNum: 7 }, // Incorrect address
-            ir: { commentNum: null, urNum: 8 }, // Incorrect route
-            mra: { commentNum: null, urNum: 9 }, // Missing roundabout
-            ge: { commentNum: null, urNum: 10 }, // General error
-            tna: { commentNum: null, urNum: 11 }, // Turn not allowed
-            ij: { commentNum: null, urNum: 12 }, // Incorrect junction
-            mbo: { commentNum: null, urNum: 13 }, // Missing bridge overpass
-            wdd: { commentNum: null, urNum: 14 }, // Wrong driving direction
-            me: { commentNum: null, urNum: 15 }, // Missing exit
-            mr: { commentNum: null, urNum: 16 }, // Missing road
-            ml: { commentNum: null, urNum: 18 }, // Missing landmark
-            br: { commentNum: null, urNum: 19 }, // Blocked road
-            msn: { commentNum: null, urNum: 21 }, // Missing street name
-            isps: { commentNum: null, urNum: 22 }, // Incorrect street prefix or suffix
-            sl: { commentNum: null, urNum: 23 } // Speed Limit
+            dr: { commentNum: null, urNum: 98, urText: '98' }, // Default reminder
+            dc: { commentNum: null, urNum: 99, urText: '99' }, // Default closed / not identified
+            it: { commentNum: null, urNum: 6, urText: 'INCORRECT_TURN' }, // Incorrect turn
+            ia: { commentNum: null, urNum: 7, urText: 'INCORRECT_ADDRESS' }, // Incorrect address
+            ir: { commentNum: null, urNum: 8, urText: 'INCORRECT_ROUTE' }, // Incorrect route
+            mra: { commentNum: null, urNum: 9, urText: 'INCORRECT_MISSING_ROUNDABOUT' }, // Missing roundabout
+            ge: { commentNum: null, urNum: 10, urText: 'INCORRECT_GENERAL_ERROR' }, // General error
+            tna: { commentNum: null, urNum: 11, urText: 'TURN_NOT_ALLOWED' }, // Turn not allowed
+            ij: { commentNum: null, urNum: 12, urText: 'INCORRECT_JUNCTION' }, // Incorrect junction
+            mbo: { commentNum: null, urNum: 13, urText: 'MISSING_BRIDGE_OVERPASS' }, // Missing bridge overpass
+            wdd: { commentNum: null, urNum: 14, urText: 'WRONG_DRIVING_DIRECTIONS' }, // Wrong driving direction
+            me: { commentNum: null, urNum: 15, urText: 'MISSING_EXIT' }, // Missing exit
+            mr: { commentNum: null, urNum: 16, urText: 'MISSING_ROAD' }, // Missing road
+            ml: { commentNum: null, urNum: 18, urText: '18' }, // Missing landmark
+            br: { commentNum: null, urNum: 19, urText: 'BLOCKED_ROAD' }, // Blocked road
+            msn: { commentNum: null, urNum: 21, urText: '21' }, // Missing street name
+            isps: { commentNum: null, urNum: 22, urText: '22' }, // Incorrect street prefix or suffix
+            sl: { commentNum: null, urNum: 23, urText: '23' } // Speed Limit
         },
         _elems = {
             a: document.createElement('a'),
@@ -179,12 +199,19 @@
             popupDelay: undefined,
             saveSettingsToStorage: undefined
         },
-        _saveButtonObserver = new MutationObserver((mutations) => {
-            if ((W.model.actionManager._redoStack.length === 0)
-                && mutations.some((mutation) => ((mutation.attributeName === 'disabled') && (mutation.oldValue === 'false') && (mutation.target.attributes.disabled.value === 'true')))
-            )
-                handleAfterSave();
-        }),
+   /*     _saveButtonObserver = new MutationObserver((mutations) => {
+            const redo = sdk.Editing.getRedoChangesCount();
+            if (redo === 0) {
+                //&& mutations.some((mutation) => ((mutation.attributeName === 'disabled') && (mutation.oldValue === 'false') && (mutation.target.attributes.disabled.value === 'true')))
+                for (const mutation of mutations) {
+                    if (mutation.attributeName === 'disabled') {
+                        logDebug('save mut old ' + mutation.oldValue + ' value ' + mutation.target.attributes.disabled?.value);
+                        if ((mutation.oldValue === 'false' || mutation.oldValue == null) && (mutation.target.attributes.disabled?.value === ''))
+                            handleAfterSave();
+                    }
+                }
+            }
+        }),*/
         _urDataStateObserver = new MutationObserver((mutations) => {
             if (_selUr.handling) {
                 const dataStateMutations = mutations.filter((mutation) => mutation.attributeName === 'data-state');
@@ -198,8 +225,10 @@
             }
         }),
         _urCommentsObserver = new MutationObserver((mutations) => {
-            if (_selUr.handling && (mutations[0].addedNodes.length > 0))
-                handleAfterCommentMutation(mutations[0].addedNodes[0]);
+            // this is not working, trying some things, currently using another way to trigger after new comment
+            if (_selUr.handling && (mutations[0].addedNodes.length > 0)) {
+                //handleAfterCommentMutation(mutations[0].addedNodes[0]);
+            }
         }),
         _urPanelContainerObserver = new MutationObserver((mutations) => {
             /**
@@ -208,7 +237,32 @@
              *  2025.07.29
              * Changed mutation element checks for both handleUpdateRequestContainer and handleAfterCloseUpdateContainer.
              */
-            if (mutations
+            const olay = document.getElementsByClassName('overlay-container')[0];
+            const urPanel = olay.querySelector('#ISSUE_WINDOW_UPDATE_REQUEST');
+            const st = olay.querySelector('.problem-edit')?.attributes['data-state'].nodeValue.replaceAll('-', '');
+            if ((st === 'open') || (st === 'solved') || (st === 'notidentified')) {
+                _selUr.newStatus = st;
+                //logDebug('Panel OB, data st: ' + st);
+            }
+            let ucount = 0;
+            mutations.forEach(function(mutation) {
+                const targ = mutation.target;
+                if (mutation.type === 'childList') {
+                    for (var i=0; i<mutation.addedNodes.length; i++) {
+                        const node = mutation.addedNodes[i];
+                        if ((node.lastChild?.nodeName === "WZ-CARD") && (node.lastChild?.classList.contains('mapUpdateRequest'))) {
+                            ucount++;
+                        }
+                    }
+                }
+            });
+            if (ucount > 0) {
+                //handleUpdateRequestContainer();
+                logDebug('panel observer would call handleUR container');
+            }
+            else if (_selUr.handling && !urPanel)
+                window.setTimeout(handleAfterCloseUpdateContainer, 20);
+            /*if (mutations
                 .filter((mutation) => (mutation.type === 'childList'))
                 .filter((mutation) => (
                     (mutation.target === document.getElementsByClassName('overlay-container')[0])
@@ -223,6 +277,7 @@
                 && (document.getElementsByClassName('overlay-container')[0].children.length <= 2)
             )
                 handleAfterCloseUpdateContainer();
+                */
         }),
         _urMarkerObserver = new MutationObserver((mutations) => {
             let markerRendered = false;
@@ -286,8 +341,14 @@
     function logError(message, data = '') { console.error(`${_SCRIPT_SHORT_NAME}:`, new Error(message), data); }
     function logWarning(message, data = '') { console.warn(`${_SCRIPT_SHORT_NAME}:`, message, data); }
     function logDebug(message, data = '') {
-        if (_DEBUG)
-            log(message, data);
+        if (_DEBUG) {
+            const t = new Date();
+            const h = t.getHours();
+            const m = t.getMinutes();
+            const s = t.getSeconds();
+            const ms = `${t.getMilliseconds()}`.padStart(3, "0");
+            log(`${h}:${m}:${s}.${ms} ${message}`, data);
+        }
     }
 
     function dynamicSort(property) {
@@ -375,7 +436,7 @@
         return Math.random().toString(36).slice(2);
     }
 
-    function getOLMapExtent() {
+/*    function getOLMapExtent() {
         let extent = W.map.getExtent();
         if (Array.isArray(extent)) {
             extent = new OpenLayers.Bounds(extent);
@@ -391,7 +452,7 @@
     function convertTo4326(lon, lat) {
         return new OpenLayers.LonLat(lon, lat).transform('EPSG:900913', 'EPSG:4326');
     }
-
+*/
     async function loadSettingsFromStorage(restoreSettings, proceedWithRestore) {
         if (!restoreSettings)
             logDebug('Loading settings from storage.');
@@ -654,7 +715,7 @@
         if (proceedWithRestore) {
             await initGui(false);
             await changeCommentList(_settings.commentList, false, true);
-            handleUrLayer('settingsToggle', undefined, getMapUrsObjArr());
+            await handleUrLayer('settingsToggle', undefined, getMapUrsObjArr());
             saveSettingsToStorage();
             WazeWrap.Alerts.success(_SCRIPT_SHORT_NAME, ((restoreSettings === 'resetSettings') ? `${I18n.t('urce.prompts.ResetSettingsComplete')}.` : `${I18n.t('urce.prompts.RestoreSettingsComplete')}.`));
         }
@@ -755,13 +816,19 @@
         panelUrceComments.insertBefore(divElemRoot, panelUrceComments.firstChild);
     }
 
-    function isPanelReady(waitForAttr = '', retryInterval = 10, maxTries = 200) {
+    function isPanelReady(waitForAttr = '', retryInterval = 40, maxTries = 50) {
         return new Promise((resolve) => {
             (function retry(waitForAttrStr, tries, toIndex, retryInt, maxNumTries) {
                 checkTimeout({ timeout: 'isPanelReady', toIndex });
+                const pend = W.app.attributes.pendingOperations.length;
+                //const waitAttr = W.problemsController?.editController?.viewModel?.get(waitForAttrStr);
+                logDebug(`isPanelReady Try ${tries} pend ${pend}`);
+                //if (pend > 0) {
+                //    logDebug( '   - pending: ' + W.app.attributes.pendingOperations.join());
+                //}
                 if (tries > maxNumTries)
                     resolve({ error: true });
-                else if (!W.problemsController?.editController?.viewModel?.get(waitForAttrStr))
+                else if (pend==0 /*!waitAttr*/ )
                     resolve({ error: false });
                 else
                     _timeouts.isPanelReady[toIndex] = window.setTimeout(retry, retryInt, waitForAttrStr, ++tries, toIndex, retryInt, maxNumTries);
@@ -877,22 +944,23 @@
                     _timeouts.checkRestrictions[toIndex] = window.setTimeout(retry, 500, ++tries, toIndex, event);
                 }
                 else if (tries < 301) {
-                    if ((event?.[0]?.type === 'state') && (event?.[0]?.getName() === W.model.getTopState()?.getName())) {
-                        country = (event[0].getAttribute('countryID') !== 0) ? W.model.countries.getObjectById(event[0].getAttribute('countryID')).getAttribute('abbr') : W.model.getTopCountry().getAttribute('abbr');
+                    if ((event?.[0]?.type === 'state') && (event?.[0]?.getName() === sdk.DataModel.States.getTopState()?.name)) {
+                        const cid = event[0].getAttribute('countryID');
+                        country = (event[0].getAttribute('countryID') !== 0) ? sdk.DataModel.Countries.getById( { countryId: cid }).abbr : sdk.DataModel.Countries.getTopCountry().abbr;
                         state = event[0].getName();
                     }
-                    else if ((event?.[0]?.type === 'country') && (event?.[0]?.getAttribute('abbr') === W.model.getTopCountry().getAttribute('abbr'))) {
+                    else if ((event?.[0]?.type === 'country') && (event?.[0]?.getAttribute('abbr') === sdk.DataModel.Countries.getTopCountry().abbr)) {
                         country = event[0].getAttribute('abbr');
                         state = false;
                     }
-                    if (!country && !W.model.getTopCountry()) {
+                    if (!country && !sdk.DataModel.Countries.getTopCountry()) {
                         logDebug(`Waiting on Waze model for countries to populate. Try ${tries} of 300.`);
                         _timeouts.checkRestrictions[toIndex] = window.setTimeout(retry, 100, ++tries, toIndex, event);
                     }
                     else {
                         checkTimeout({ timeout: 'checkRestrictions', toIndex });
-                        country = country || W.model.getTopCountry().getAttribute('abbr');
-                        state = state || (W.model.getTopState() ? W.model.getTopState().getName() : false);
+                        country = country || sdk.DataModel.Countries.getTopCountry().abbr;
+                        state = state || (sdk.DataModel.States.getTopState() ? sdk.DataModel.States.getTopState().name : false);
                         if (state !== _currentArea.state) {
                             _currentArea.state = state;
                             moved = true;
@@ -902,12 +970,12 @@
                             moved = true;
                         }
                         if (moved) {
-                            logDebug((((event?.[0]?.type === 'init') || (event?.[0]?.type === 'modeChange')) ? 'Setting up restrictions.' : 'Checking restrictions.'));
+                            logDebug((((event?.[0]?.type === 'init') || (event?.[0]?.type === 'modeChange')) ? 'Setting up restrictions. ' : 'Checking restrictions. ') + country + ', ' + state);
                             _restrictionsEnforce = {};
                             let restrictionsAlertBannerTitle = `${I18n.t('urce.prompts.RestrictionsEnforced')}\n\n${I18n.t('urce.prompts.RestrictionsEnforcedTitle')}:\n`;
                             if (_restrictions[country]) {
                                 if (_restrictions[country][state]) {
-                                    const countryName = W.model.countries.getObjectArray().filter((c) => c.getAttribute('abbr') === country)?.[0]?.getName();
+                                    const countryName = sdk.DataModel.Countries.getAll().filter((c) => c.abbr === country)?.[0]?.name;
                                     if (countryName)
                                         restrictionsAlertBannerTitle += `\n${countryName} - ${state}:`;
                                     else
@@ -924,7 +992,8 @@
                                     });
                                 }
                                 else if (Object.keys(_restrictions[country]?.ALL || {}).length > 0) {
-                                    const countryName = W.model.countries.getObjectArray().filter((c) => c.getAttribute('abbr') === country)?.[0]?.getName();
+                                    //const countryName = W.model.countries.getObjectArray().filter((c) => c.getAttribute('abbr') === country)?.[0]?.getName();
+                                    const countryName = sdk.DataModel.Countries.getAll().filter((c) => c.abbr === country)?.[0]?.name;
                                     if (countryName)
                                         restrictionsAlertBannerTitle += `\n${countryName} - ${I18n.t('urce.common.All')}:`;
                                     else
@@ -963,13 +1032,56 @@
         });
     }
 
+    function getID(ur) {
+        if (typeof ur.id == 'number')
+            return ur.id;
+        else
+            return ur.getID();
+    }
+    function getResolvedOn(ur){
+        if (typeof ur.resolvedOn !== 'undefined')
+            return ur.resolvedOn;
+        else // if (ur.getAttribute)
+            return ur.getAttribute('resolvedOn');
+        /*else {
+            debugger;
+            console.error('cant get resolved on',ur);
+        }*/
+    }
+    function getReportedOn(ur){
+        if (typeof ur.reportedOn == 'number')
+            return ur.reportedOn;
+        else
+            return ur.getAttribute('driveDate');
+    }
+    function getGeometry(ur){
+        if (typeof ur.geometry !== 'undefined')
+            return ur.geometry;
+        else
+            return ur.getAttribute('geoJSONGeometry');
+    }
+
     function getMapUrsObjArr(urIds = []) {
-        const mUrsObjArr = [],
-            objsArray = (urIds.length > 0) ? W.model.mapUpdateRequests.getByIds(urIds) : W.model.mapUpdateRequests.getObjectArray();
-        objsArray.forEach((urObj) => {
-            if (!mUrsObjArr.includes(urObj.getID()))
-                mUrsObjArr.push(urObj);
-        });
+        const mUrsObjArr = [];
+        //    objsArray = (urIds.length > 0) ? W.model.mapUpdateRequests.getByIds(urIds) : W.model.mapUpdateRequests.getObjectArray();
+        if (urIds.length > 0) {
+            for (let i=0; i<urIds.length; i++) {
+                const ur = sdk.DataModel.MapUpdateRequests.getById({ mapUpdateRequestId: urIds[i] });
+                if (ur) mUrsObjArr.push(ur);
+            }
+        }
+        else {
+            const expoly = turf.bboxPolygon(sdk.Map.getMapExtent());
+            const urs = sdk.DataModel.MapUpdateRequests.getAll();
+            urs.forEach((urObj) => {
+                const hasPill = document.getElementById(`urceCounters-${urObj.id}`)
+                const inMapEx = turf.booleanIntersects( expoly, urObj.geometry);
+                if (inMapEx || hasPill) {
+                    mUrsObjArr.push(urObj);
+                }
+            });
+            logDebug("getMapUrs, ret array len " + mUrsObjArr.length );
+        }
         return mUrsObjArr;
     }
 
@@ -982,7 +1094,20 @@
                 || (_settings.disableFilteringBelowZoom && (zoomLevel > _settings.disableFilteringBelowZoomLevel))
         )
             filter = false;
-        handleUrLayer('mUrsAdded', filter, objectsArr.sort((a, b) => a.getID() - b.getID()));
+
+        let mUrsObjArr = [];
+        const expoly = turf.bboxPolygon(sdk.Map.getMapExtent());
+        //const urs = sdk.DataModel.MapUpdateRequests.getAll();
+        objectsArr.forEach((urObj) => {
+            const ur = sdk.DataModel.MapUpdateRequests.getById({ mapUpdateRequestId: getID(urObj) });
+            const hasPill = document.getElementById(`urceCounters-${ur.id}`)
+            const inMapEx = turf.booleanIntersects( expoly, ur.geometry);
+            if (inMapEx || hasPill) {
+                mUrsObjArr.push(ur);
+            }
+        });
+        logDebug("mUrsAdded, in array len " + objectsArr.length + " # inView " + mUrsObjArr.length );
+        handleUrLayer('mUrsAdded', filter, mUrsObjArr.sort((a, b) => getID(a) - getID(b)));
     }
 
     function mUrsRemoved(objectsArr = []) {
@@ -999,17 +1124,33 @@
         }
     }
 
-    async function getUpdateRequestSessions(urIds = []) {
+    async function getUpdateRequestSessions(urIds = [], reload = false) {
         let data = {};
+        let c = 0;
         try {
-            data = await W.controller.descartesClient.getUpdateRequestSessionsByIds(urIds);
-            data = {updateRequestSessions: data.map(ur => ur.updateRequestSessions?.objects).flat()};
-            if (data?.updateRequestSessions?.length > 0)
-                // 2023.04.05.01: No need to merge the data to the W.map.mapUpdateRequests repo. Let WME control that repo.
-                // W.model.mergeResponse(data);
-                data = Object.fromEntries(data.updateRequestSessions.map((o) => [o.getID(), o]));
-            else
-                data = {};
+           if (urIds.length == 1 && reload) {
+               let rdata = await W.controller.descartesClient.getUpdateRequestSessionsByIds(urIds);
+               const ses = rdata[0].updateRequestSessions?.objects[0]?.attributes;
+               if (ses) {
+                   let s = { comments: ses.comments, id: ses.id, driveGeometry: ses.driveGeometry };
+                   let s2 = await sdk.DataModel.MapUpdateRequests.getUpdateRequestDetails({ mapUpdateRequestId: urIds[0] });
+                   if (s2.comments.length < s.comments.length) {
+                       logDebug("get ur sessions " + urIds[0] + ' datamodel is less than descartes ');
+                       W.model.mergeResponse(rdata[0]);
+                   }
+                   data[s.id] = s;
+                   c++;
+               }
+            }
+            else {
+                let rdata = await sdk.DataModel.MapUpdateRequests.getUpdateRequestDetails({ mapUpdateRequestId: urIds });
+                for (let i=0; i<rdata.length; i++) {
+                    const d = rdata[i];
+                    data[d.id] = d;
+                    c++;
+                }
+            }
+            logDebug("reqSessions got " + c);
         }
         catch (error) {
             logWarning(error);
@@ -1027,21 +1168,26 @@
             await autoCloseUrPanel();
         }
         else {
-            await updateUrceData(getMapUrsObjArr([_selUr.urId]));
+            const ar = getMapUrsObjArr([_selUr.urId]);
+            await updateUrceData(ar);
+            logDebug(`calling updMapMark in comment mutation for urId: ${_selUr.urId}`);
+            updateUrMapMarkers(ar, false);
+            const ses = await sdk.DataModel.MapUpdateRequests.getUpdateRequestDetails({ mapUpdateRequestId: _selUr.urId });
             if (!domElem.querySelector('#urceDaysAgo')) {
-                domElem.querySelector('span.date').style.float = 'right';
+                const sd = domElem.querySelector(DOM_SPAN_DATE);
+                if (sd) sd.style.float = 'right';
                 domElem.shadowRoot.appendChild(createElem('style', {
                     textContent: '.key-with-image-wrapper, .key-wrapper { width: 100% } '
                         + '.wz-list-item, .wz-list-item.with-subtitle { --wz-list-item-vertical-padding: 0px !important; margin: 2px 0px !important; }'
                 }));
-                const divElemRoot = createElem('div', { class: 'date urce' });
+                const divElemRoot = createElem('div', { class: 'date urce ' + sd.className });
                 divElemRoot.appendChild(createElem('div', {
-                    textContent: `(${parseDaysAgo(daysAgo(W.model.updateRequestSessions.getObjectById(_selUr.urId).getAttribute('comments')[(_mapUpdateRequests[_selUr.urId].urceData.commentCount - 1)]?.createdOn ?? 0))})`
+                    textContent: `(${parseDaysAgo(daysAgo(ses.comments[(_mapUpdateRequests[_selUr.urId].urceData.commentCount - 1)]?.createdOn ?? 0))})`
                 }));
                 domElem.firstChild.appendChild(divElemRoot);
             }
             if (_settings.reverseCommentSort) {
-                const commentList = await getDomElement('.overlay-container wz-card[class^="panel"].problem-edit div[class^="container"] .body .conversation.section .conversation-view .comment-list'),
+                const commentList = await getDomElement(DOM_COMMENT_LIST),
                     numComments = commentList.children.length;
                 domElem.remove();
                 commentList.insertBefore(domElem, commentList.firstChild);
@@ -1050,7 +1196,7 @@
             if (_settings.autoSaveAfterSolvedOrNiComment && ((_selUr.newStatus === 'solved') || (_selUr.newStatus === 'notidentified')))
                 document.querySelector('wz-button[id="save-button"]').click();
             else
-                handleUrLayer('sendComment', undefined, getMapUrsObjArr([_selUr.urId]));
+                await handleUrLayer('sendComment', undefined, getMapUrsObjArr([_selUr.urId]));
         }
         doSpinner('handleAfterCommentMutation', false);
     }
@@ -1100,7 +1246,8 @@
         else {
             if (_settings.autoSwitchToUrCommentsTab)
                 autoSwitchToPrevTab();
-            handleUrLayer('close', undefined, getMapUrsObjArr([urId]));
+            //handleUrLayer('close', undefined, getMapUrsObjArr([urId]));
+            await handleUrLayer('close', undefined, getMapUrsObjArr());
         }
     }
 
@@ -1109,24 +1256,37 @@
             autoZoomOut();
         if (_settings.autoSwitchToUrCommentsTab)
             autoSwitchToPrevTab();
-        handleUrLayer('save', undefined, getMapUrsObjArr());
+        window.setTimeout(handleUrLayer, 200, 'save', undefined, getMapUrsObjArr());
     }
-
-    async function handleUpdateRequestContainer() {
+    async function checkNewComment( curCount) {
+        const list = document.querySelectorAll(DOM_COMMENT_LIST);
+        const ses = await getUpdateRequestSessions([_selUr.urId], true); // force update of sessions data for this UR
+        if (list[0].children.length > curCount) {
+            logDebug('new comment',list);
+            const d = list[0].children[curCount];
+            handleAfterCommentMutation(d);
+        }
+    }
+    async function delayHandleUpdateRequestContainer(e) {
+        window.setTimeout(handleUpdateRequestContainer, 20, e);
+    }
+    async function handleUpdateRequestContainer(e) {
         // 2024.03.21: Now that the UR markers layer is no longer a marker layer and is a feature layer in latest WME (v2.217-13-g1d79af085), don't have time to fix marker (un)stacking. Removing for now.
         // restackMarkers();
         if (!_commentListLoaded)
             return;
+
         // 2024.03.21: UR markers layer is no longer a marker layer and is a feature layer in latest WME (v2.217-13-g1d79af085).
         // const selectedUrId = document.querySelector('.update-requests .marker-selected')?.attributes?.['data-id']?.value;
-        const selectedUrId = W.map.getLayerByName('update_requests')?.features?.filter((feature) => feature.attributes?.wazeFeature?.isSelected)[0]?.attributes?.wazeFeature?.id || -1;
+        //const selectedUrId = W.map.getLayerByName('update_requests')?.features?.filter((feature) => feature.attributes?.wazeFeature?.isSelected)[0]?.attributes?.wazeFeature?.id || -1;
+        const selectedUrId = e.updateRequestId;
         if ((+selectedUrId > 0)
             && (!(_selUr.urId > 0) || (_selUr.urId !== +selectedUrId))
         ) {
             _selUr.urId = +selectedUrId;
             logDebug(`Selected UR from handleURContainer: ${_selUr.urId}`);
         }
-        else if (!(_selUr.urId > 0)) {
+        else /*if (!(_selUr.urId > 0))*/ {
             /** 2024.03.21: Let's just remove the needUrId safety net for now. This will keep the script "working" if something else breaks when looking for the URID.
              *
             _needUrId = true;
@@ -1138,11 +1298,16 @@
             */
             return;
         }
+        logDebug('handleURContainer: ',e);
         if (_settings.replaceNextWithDoneButton && W.problemsController.editController.showNext) {
             openUrPanel(_selUr.urId, true);
             return;
         }
-        const clickedSendToSendComment = () => { logDebug('Clicked send to submit the comment.'); },
+        const clickedSendToSendComment = () => {
+            logDebug('Clicked send to submit the comment.');
+            const list = document.querySelectorAll(DOM_COMMENT_LIST);
+            window.setTimeout(checkNewComment, 200, list[0].children.length);
+            },
             expandMoreInfoCallback = function () {
                 if (this?.parentElement?.classList?.contains('collapsed'))
                     _settings.expandMoreInfo = true;
@@ -1174,8 +1339,8 @@
             hidePopup();
         logDebug(`Handling update request container for urId: ${_selUr.urId}`);
         if (_settings.autoSwitchCommentList) {
-            const topCountryAbbr = W.model.getTopCountry().getAttribute('abbr'),
-                topStateName = W.model.getTopState().getName();
+            const topCountryAbbr = sdk.DataModel.Countries.getTopCountry().abbr,
+                topStateName = sdk.DataModel.States.getTopState().name;
             if ((_autoSwitch[topCountryAbbr]?.ALL > -1) || (_autoSwitch[topCountryAbbr]?.[topStateName] > -1)) {
                 let commentList;
                 if (_autoSwitch[topCountryAbbr][topStateName] > -1)
@@ -1194,7 +1359,7 @@
         await updateUrceData(getMapUrsObjArr([_selUr.urId]));
         let domElement = await getDomElement('.overlay-container wz-card[class^="panel"].problem-edit div[class^="container"] div[class^="issuePanelHeader"] span[class^="subTitle"]');
         if (!domElement) {
-            handleReadyError(true, true, 'handleUpdateRequestContainer', false, 'isDomElementReady: .sub-title');
+            handleReadyError(true, true, 'handleUpdateRequestContainer', false, 'isDomElementReady: .subTitle');
             return;
         }
         if (!domElement.textContent.includes(_selUr.urId))
@@ -1204,11 +1369,12 @@
             handleReadyError(true, true, 'handleUpdateRequestContainer', false, '');
             return;
         }
-        const mapUrObj = W.model.mapUpdateRequests.getObjectById(_selUr.urId),
-            urSessionsObj = W.model.updateRequestSessions.getObjectById(_selUr.urId);
-        if (!domElement.textContent.endsWith(')'))
-            domElement.textContent += ` (${parseDaysAgo(_mapUpdateRequests[_selUr.urId].urceData.driveDaysOld)})`;
-        if (mapUrObj.getAttribute('description')) {
+        const urObj = sdk.DataModel.MapUpdateRequests.getById({ mapUpdateRequestId: _selUr.urId });
+        const urSessionsObj = await sdk.DataModel.MapUpdateRequests.getUpdateRequestDetails({ mapUpdateRequestId: _selUr.urId });
+        const dat = _mapUpdateRequests[_selUr.urId];
+        if (!domElement.textContent.endsWith(')') && dat && dat.urceData)
+            domElement.textContent += ` (${parseDaysAgo(dat.urceData.driveDaysOld)})`;
+        if (urObj.description) {
             const content = await getDomElement('.overlay-container wz-card[class^="panel"].problem-edit div[class^="container"] .body .problem-data .description .content');
             if (content?.children.length === 0) {
                 const divElemRoot = createElem('div', { class: 'URCE-divDesc', textContent: content.textContent });
@@ -1217,28 +1383,32 @@
             }
         }
         if (_mapUpdateRequests[_selUr.urId].urceData.commentCount > 0) {
-            if (!(await getDomElement('.overlay-container wz-card[class^="panel"].problem-edit div[class^="container"] .body .conversation .comment .comment-title'))) {
+            if (!(await getDomElement(DOM_COMMENT_TITLE))) {
                 handleReadyError(false, false, '', false, 'isConversationLoaded: loadingConversation');
             }
             else {
-                const comments = document.querySelectorAll('.overlay-container wz-card[class^="panel"].problem-edit div[class^="container"] .body .conversation .comment .comment-title');
+                const comments = document.querySelectorAll(DOM_COMMENT_TITLE);
                 //for (let idx = 0, { commentCount } = _mapUpdateRequests[_selUr.urId].urceData; idx < commentCount; idx++) {
                 for (let idx = 0; idx < comments.length; idx++) {
                     const currComment = comments[idx];
+                    const commDat = urSessionsObj.comments[idx];
                     if (currComment.getElementsByClassName('date urce')?.length === 0) {
-                        currComment.querySelector('span.date').style.float = 'right';
+                        const sd = currComment.querySelector(DOM_SPAN_DATE);
+                        if (sd) sd.style.float = 'right';
                         currComment.parentElement.shadowRoot.appendChild(createElem('style', {
                             textContent: '.key-with-image-wrapper, .key-wrapper { width: 100% } '
                                 + '.wz-list-item, .wz-list-item.with-subtitle { --wz-list-item-vertical-padding: 0px !important; margin: 2px 0px !important; }'
                         }));
-                        currComment.appendChild(createElem('div', {
-                            class: 'date urce', textContent: `(${parseDaysAgo(daysAgo(urSessionsObj.getAttribute('comments')[idx].createdOn))})`
-                        }));
+                        if (commDat) {
+                          currComment.appendChild(createElem('div', {
+                            class: 'date urce ' + sd.className, textContent: `(${parseDaysAgo(daysAgo(commDat.createdOn))})`
+                          }));
+                        }
                     }
                 }
             }
             if (_settings.reverseCommentSort && (_mapUpdateRequests[_selUr.urId].urceData.commentCount > 1)) {
-                const commentList = await getDomElement('.overlay-container wz-card[class^="panel"].problem-edit div[class^="container"] .body .conversation.section .conversation-view .comment-list');
+                const commentList = await getDomElement(DOM_COMMENT_LIST);
                 if (commentList) {
                     const docFrags = document.createDocumentFragment(),
                         reverseCommentList = [...commentList.querySelectorAll('wz-list-item.comment')].reverse();
@@ -1247,7 +1417,7 @@
                 }
             }
         }
-        _selUr.urOpen = mapUrObj.getOpenState();
+        _selUr.urOpen = urObj.isOpen;
         if (_settings.autoSwitchToUrCommentsTab)
             autoSwitchToUrceTab();
         if (_settings.disableDoneNextButtons) {
@@ -1256,7 +1426,7 @@
                 domElement.style.display = 'none';
         }
         (await getDomElement('.overlay-container wz-card[class^="panel"].problem-edit div[class^="container"] i.w-icon-recenter'))?.addEventListener('click', recenterOnUr);
-        domElement = await getDomElement('textarea[id^=wz-textarea-]', '.overlay-container wz-card[class^="panel"].problem-edit div[class^="container"] .body .conversation .new-comment-text');
+        domElement = await getDomElement('textarea[id^=wz-textarea-]', DOM_NEW_COMMENT_TEXT);
         if (!domElement) {
             handleReadyError(true, true, 'handleUpdateRequestContainer', false, '');
             return;
@@ -1337,14 +1507,14 @@
             divElemDivDiv.appendChild(createElem('div', { class: 'currentDateText', textContent: `- ${I18n.t('urce.urPanel.CurrentDate')}` }));
             divElemDiv.appendChild(divElemDivDiv);
             divElemRoot.appendChild(divElemDiv);
-            domElement = document.querySelector('.overlay-container wz-card[class^="panel"].problem-edit div[class^="container"] .body .conversation .new-comment-form');
+            domElement = document.querySelector(DOM_NEW_COMMENT_FORM);
             domElement.insertBefore(divElemRoot, domElement.firstChild);
         }
-        (await getDomElement('.overlay-container wz-card[class^="panel"].problem-edit div[class^="container"] .body .conversation .new-comment-form .send-button'))?.addEventListener('click', clickedSendToSendComment);
-        (await getDomElement('.overlay-container wz-card[class^="panel"].problem-edit div[class^="container"] .body .conversation .new-comment-form .send-button'))?.shadowRoot.appendChild(createElem('style', {
+        (await getDomElement(DOM_SEND_BUTTON))?.addEventListener('click', clickedSendToSendComment);
+        (await getDomElement(DOM_SEND_BUTTON))?.shadowRoot.appendChild(createElem('style', {
             textContent: '.wz-button.md { height: 30px !important; min-width: 60px !important; max-widt: 140px !important; padding: 0px 10px !important; overflow: hidden; }'
         }));
-        (await getDomElement('.overlay-container wz-card[class^="panel"].problem-edit div[class^="container"] .body .conversation .new-comment-form .new-comment-text'))?.shadowRoot.appendChild(createElem('style', {
+        (await getDomElement(DOM_NEW_COMMENT_TEXT))?.shadowRoot.appendChild(createElem('style', {
             textContent: '.wz-textarea textarea { font-size: 13px !important; line-height: 14px; padding: 6px !important; } '
                 + '.wz-textarea .length-text { font-size: 12px !important; padding: 2px 6px 0px 0px !important; }'
         }));
@@ -1355,12 +1525,12 @@
             _urDataStateObserver.isObserving = true;
         }
         if (!_urCommentsObserver.isObserving) {
-            _urCommentsObserver.observe(document.querySelector('.overlay-container wz-card[class^="panel"].problem-edit div[class^="container"] .body .conversation.section .conversation-view .comment-list'), {
+            _urCommentsObserver.observe(document.querySelector(DOM_COMMENT_LIST), {
                 childList: true, attributes: false, attributeOldValue: false, characterData: false, characterDataOldValue: false, subtree: false
             });
             _urCommentsObserver.isObserving = true;
         }
-        if (!(await isPanelReady('loadingMoreInfo', 10, 200)).error) {
+        if (!(await isPanelReady('loadingMoreInfo', 40, 50)).error) {
             domElement = await getDomElement('.overlay-container wz-card[class^="panel"].problem-edit div[class^="container"] .body .more-info');
             if (_settings.expandMoreInfo && W.problemsController.editController.adapter.isMoreInfoAvailable() && domElement.classList.contains('collapsed'))
                 (await getDomElement('.overlay-container wz-card[class^="panel"].problem-edit div[class^="container"] .body .more-info .title'))?.click();
@@ -1383,19 +1553,23 @@
         if (_mapUpdateRequests[_selUr.urId].urceData.commentCount === 0) {
             if (_settings.autoZoomInOnNewUr)
                 autoZoomIn();
-            const commentNum = Object.values(_defaultComments).find((defaultComment) => defaultComment.urNum === mapUrObj.getAttribute('type'))?.commentNum;
+            const commentNum = Object.values(_defaultComments).find((defaultComment) => defaultComment.urText == urObj.updateRequestType)?.commentNum;
+            const desc = urObj.description;
+            const clset = _settings.perCommentListSettings[_currentCommentList];
+            //logDebug('0 comments, desc ' + desc, _restrictionsEnforce);
             if (_selUr.urOpen && commentNum) {
                 if (
-                    ((!mapUrObj.getAttribute('description') || (mapUrObj.getAttribute('description').toLowerCase() === 'reported map issue'))
-                        && (_settings.perCommentListSettings[_currentCommentList].autoSetNewUrComment || (_restrictionsEnforce.autoSetNewUrComment === true))
+                    ((!desc || (desc.toLowerCase() === 'reported map issue'))
+                        && (clset.autoSetNewUrComment || (_restrictionsEnforce.autoSetNewUrComment === true))
                         && (_restrictionsEnforce.autoSetNewUrComment !== false))
-                    || (mapUrObj.getAttribute('description')
-                        && (_settings.perCommentListSettings[_currentCommentList].autoSetNewUrCommentWithDescription || (_restrictionsEnforce.autoSetNewUrCommentWithDescription === true))
+                    || (desc
+                        && (clset.autoSetNewUrCommentWithDescription || (_restrictionsEnforce.autoSetNewUrCommentWithDescription === true))
                         && ((_restrictionsEnforce.autoSetNewUrCommentWithDescription !== false))
-                        && (mapUrObj.getAttribute('type') !== 23))
-                    || ((_settings.perCommentListSettings[_currentCommentList].autoSetNewUrCommentSlur || (_restrictionsEnforce.autoSetNewUrCommentSlur === true))
-                        && (_restrictionsEnforce.autoSetNewUrCommentSlur !== false)
-                        && mapUrObj.getAttribute('type') === 23)
+                 //       && (urObj.updateRequestType !== 'INCORRECT_SPEED_LIMIT' /*23*/)
+                        )
+                 //   || ((clset.autoSetNewUrCommentSlur || (_restrictionsEnforce.autoSetNewUrCommentSlur === true))
+                 //       && (_restrictionsEnforce.autoSetNewUrCommentSlur !== false)
+                 //       && mapUrObj.getAttribute('type') === 23)
                 ) {
                     if (_settings.autoClickOpenSolvedNi)
                         autoClickOpenSolvedNi(commentNum);
@@ -1413,7 +1587,7 @@
                 && (_restrictionsEnforce.reminderDays !== 0)
                 && ((_mapUpdateRequests[_selUr.urId].urceData.lastCommentDaysOld > (_settings.perCommentListSettings[_currentCommentList].reminderDays - 1))
                     || (_mapUpdateRequests[_selUr.urId].urceData.lastCommentDaysOld > (_restrictionsEnforce.reminderDays - 1)))
-                && (_mapUpdateRequests[_selUr.urId].urceData.lastCommentBy > 0)
+                && (_mapUpdateRequests[_selUr.urId].urceData.lastCommentBy != _REPORTER_USER_NAME)
             ) {
                 if (_settings.autoClickOpenSolvedNi)
                     autoClickOpenSolvedNi(_defaultComments.dr.commentNum);
@@ -1437,17 +1611,17 @@
                 title = I18n.t('urce.prompts.PlaceNameFound');
             else
                 title = I18n.t('urce.prompts.VarFound').replaceAll('$VARSFOUND$', varsFound.join(', '));
-            document.querySelector('.overlay-container wz-card[class^="panel"].problem-edit div[class^="container"] .body .conversation .new-comment-form .send-button').setAttribute('title', title);
+            document.querySelector(DOM_SEND_BUTTON).setAttribute('title', title);
         }
-        else if (document.querySelector('.overlay-container wz-card[class^="panel"].problem-edit div[class^="container"] .body .conversation .new-comment-form .send-button').disabled) {
-            document.querySelector('.overlay-container wz-card[class^="panel"].problem-edit div[class^="container"] .body .conversation .new-comment-form .send-button').disabled = false;
-            document.querySelector('.overlay-container wz-card[class^="panel"].problem-edit div[class^="container"] .body .conversation .new-comment-form .send-button').setAttribute('title', '');
+        else if (document.querySelector(DOM_SEND_BUTTON).disabled) {
+            document.querySelector(DOM_SEND_BUTTON).disabled = false;
+            document.querySelector(DOM_SEND_BUTTON).setAttribute('title', '');
         }
     }
 
     async function handleClickedComment(commentNum, doubleClick) {
         _selUr.doubleClick = doubleClick;
-        const domElement = await getDomElement('textarea[id^=wz-textarea-]', '.overlay-container wz-card[class^="panel"].problem-edit div[class^="container"] .body .conversation .new-comment-text');
+        const domElement = await getDomElement('textarea[id^=wz-textarea-]', DOM_NEW_COMMENT_TEXT);
         if (!domElement) {
             logWarning('No comment box found after clicking a comment from the list.');
             WazeWrap.Alerts.info(_SCRIPT_SHORT_NAME, I18n.t('urce.prompts.NoCommentBox'));
@@ -1514,29 +1688,25 @@
     }
 
     async function autoClickSendButton() {
-        (await getDomElement('.overlay-container wz-card[class^="panel"].problem-edit div[class^="container"] .body .conversation .new-comment-form .send-button'))?.click();
-        (await getDomElement('textarea[id^=wz-textarea-]', '.overlay-container wz-card[class^="panel"].problem-edit div[class^="container"] .body .conversation .new-comment-text'))
+        (await getDomElement(DOM_SEND_BUTTON))?.click();
+        (await getDomElement('textarea[id^=wz-textarea-]', DOM_NEW_COMMENT_TEXT))
             ?.removeEventListener('autoclicksendbutton', autoClickSendButton);
     }
 
     async function autoClickOpenSolvedNi(commentNum) {
         if ((_commentList[commentNum].urstatus === 'notidentified') && (_selUr.newStatus !== 'notidentified'))
-            (await getDomElement('.overlay-container wz-card[class^="panel"].problem-edit .actions .content form[class^="controlsContainer"] input[value="not-identified"]'))?.click();
+            (await getDomElement(DOM_CTL_CONTAINER + ' input[value="not-identified"]'))?.click();
         else if ((_commentList[commentNum].urstatus === 'solved') && (_selUr.newStatus !== 'solved'))
-            (await getDomElement('.overlay-container wz-card[class^="panel"].problem-edit .actions .content form[class^="controlsContainer"] input[value="solved"]'))?.click();
+            (await getDomElement(DOM_CTL_CONTAINER + ' input[value="solved"]'))?.click();
         else if ((_commentList[commentNum].urstatus === 'open') && ((_selUr.newStatus === 'solved') || (_selUr.newStatus === 'notidentified')))
-            (await getDomElement('.overlay-container wz-card[class^="panel"].problem-edit .actions .content form[class^="controlsContainer"] input[value="open"]'))?.click();
+            (await getDomElement(DOM_CTL_CONTAINER + ' input[value="open"]'))?.click();
     }
 
     function autoZoomIn() {
         if (sdk.Map.getZoomLevel() < 17) {
-            /** 2024.03.22: The location object is no longer x: y: with 900913 coordinates. THis was changed in WME some time ago but never fixed in URC-E.
-             *
-            const urGeo = W.model.mapUpdateRequests.getObjectById(_selUr.urId).getLocation(),
-                lonlat = new OpenLayers.LonLat(urGeo.x, urGeo.y);
-            */
-            const [x, y] = W.model.mapUpdateRequests.getObjectById(_selUr.urId).getLocation().coordinates;
-            let lonLat = { lat: y, lon: x };
+            const ur = sdk.DataModel.MapUpdateRequests.getById({ mapUpdateRequestId: _selUr.urId });
+            const g = ur.geometry;
+            let lonLat = { lat: g.coordinates[1], lon: g.coordinates[0] };
             sdk.Map.setMapCenter({ lonLat, zoomLevel: 17} );
         }
     }
@@ -1568,42 +1738,42 @@
     function formatText(text = '', replaceVars = false, shortcutClicked = false, urId = -1) {
         if (!(urId > 0) && _selUr?.urId)
             ({ urId } = _selUr);
+        const selFeatures = sdk.Editing.getSelection();
         if (replaceVars && shortcutClicked && text.includes('$SELSEGS')) {
-            const selFeatures = W.selectionManager.getSelectedDataModelObjects(),
-                getStreetName = function (address) {
-                    if (!address.isEmptyStreet())
-                        return address.getStreetName();
-                    if (address.getAltStreets().length > 0) {
-                        const altStreets = address.getAltStreets();
+            const getStreetName = function (address) {
+                    if (address.street && !address.street.isEmpty)
+                        return address.street.name;
+                    if (address.altStreets.length > 0) {
+                        const altStreets = address.altStreets;
                         for (let i = 0, { length } = altStreets; i < length; i++) {
-                            if (!altStreets[i].isEmptyStreet())
-                                return altStreets[i].getStreetName();
+                            if (!altStreets[i].isEmpty)
+                                return altStreets[i].street.name;
                         }
                     }
                     return I18n.t('urce.tools.UnknownRoadName');
                 },
                 getCityName = function (address) {
-                    if (!address.getCity().isEmpty())
-                        return { cityName: address.getCityName(), inOrNear: I18n.t('urce.common.In') };
-                    if (address.getAltStreets().length > 0) {
-                        const altStreets = address.getAltStreets();
+                    if (address.city && !address.city.isEmpty)
+                        return { cityName: address.city.name, inOrNear: I18n.t('urce.common.In') };
+                    if (address.altStreets.length > 0) {
+                        const altStreets = address.altStreets;
                         for (let i = 0, end = altStreets.length; i < end; i++) {
-                            if (!altStreets[i].getCity().isEmpty())
-                                return { cityName: altStreets[i].getCityName(), inOrNear: I18n.t('urce.common.Near') };
+                            if (!altStreets[i].city.isEmpty)
+                                return { cityName: altStreets[i].city.name, inOrNear: I18n.t('urce.common.Near') };
                         }
                     }
                     return { cityName: '', inOrNear: '' };
                 };
             let output = '';
-            if ((selFeatures.length > 0) && (selFeatures.length < 3)) {
+            if (selFeatures && (selFeatures.ids.length > 0) && (selFeatures.ids.length < 3)) {
                 let street1Name = '',
                     street2Name = '',
                     inOrNear = '',
                     cityName = '';
-                for (let idx = 0, { length } = selFeatures; idx < length; idx++) {
-                    if (selFeatures[idx].getType() === 'segment') {
-                        if (selFeatures.length > 1) {
-                            const address = selFeatures[idx].getAddress(W.model);
+                for (let idx = 0, { length } = selFeatures.ids; idx < length; idx++) {
+                    if (selFeatures.objectType === 'segment') {
+                        if (selFeatures.ids.length > 1) {
+                            const address = sdk.DataModel.Segments.getAddress({segmentId:selFeatures.ids[idx]})
                             if (idx === 0) {
                                 street1Name = getStreetName(address);
                                 if (text.includes('$SELSEGS_WITH_CITY$'))
@@ -1616,7 +1786,7 @@
                             }
                         }
                         else {
-                            const address = selFeatures[idx].getAddress(W.model);
+                            const address = sdk.DataModel.Segments.getAddress({segmentId:selFeatures.ids[idx]});
                             street1Name = getStreetName(address);
                             if (text.includes('$SELSEGS_WITH_CITY$'))
                                 ({ cityName, inOrNear } = getCityName(address));
@@ -1650,7 +1820,8 @@
             }
         }
         if (replaceVars && (urId > -1)) {
-            const mapUrObj = W.model.mapUpdateRequests.getObjectById(urId);
+            //const mapUrObj = W.model.mapUpdateRequests.getObjectById(urId);
+            const urObj = sdk.DataModel.MapUpdateRequests.getById({ mapUpdateRequestId: urId });
             if (/(\$(CURRENTDATE_DAY_OF_WEEK|CURRENTDATE_DATE|CURRENTDATE_DATE_CASUAL|CURRENTDATE_TIME|CURRENTDATE_TIME_CASUAL)\$)/gm.test(text)) {
                 if (text.includes('$CURRENTDATE_DAY_OF_WEEK$'))
                     text = text.replaceAll('$CURRENTDATE_DAY_OF_WEEK$', new Date().toLocaleDateString(I18n.currentLocale(), { weekday: 'long' }));
@@ -1664,12 +1835,12 @@
                     text = text.replaceAll('$CURRENTDATE_TIME_CASUAL$', convertTimeOfDayToCasual(new Date().getHours()));
             }
             if (/(\$(DRIVEDATE_DAY_OF_WEEK|DRIVEDATE_DATE|DRIVEDATE_DATE_CASUAL|DRIVEDATE_DAYS_AGO|DRIVEDATE_TIME|DRIVEDATE_TIME_CASUAL|DRIVEDATE_TIME_CASUALMODE)\$)/gm.test(text)) {
-                if (mapUrObj) {
+                if (urObj) {
                     if (text.includes('$DRIVEDATE_DAY_OF_WEEK$')) {
-                        if (mapUrObj.getDriveDate() > -1) {
+                        if (urObj.reportedOn > -1) {
                             text = text.replaceAll(
                                 '$DRIVEDATE_DAY_OF_WEEK$',
-                                new Date(mapUrObj.getDriveDate()).toLocaleDateString(I18n.currentLocale(), { weekday: 'long' })
+                                new Date(urObj.reportedOn).toLocaleDateString(I18n.currentLocale(), { weekday: 'long' })
                             );
                         }
                         else {
@@ -1677,10 +1848,10 @@
                         }
                     }
                     if (text.includes('$DRIVEDATE_DATE$')) {
-                        if (mapUrObj.getDriveDate() > -1) {
+                        if (urObj.reportedOn > -1) {
                             text = text.replaceAll(
                                 '$DRIVEDATE_DATE$',
-                                new Date(mapUrObj.getDriveDate()).toLocaleDateString(
+                                new Date(urObj.reportedOn).toLocaleDateString(
                                     I18n.currentLocale(),
                                     { month: '2-digit', day: '2-digit', year: 'numeric' }
                                 )
@@ -1691,10 +1862,10 @@
                         }
                     }
                     if (text.includes('$DRIVEDATE_DATE_CASUAL$')) {
-                        if (mapUrObj.getDriveDate() > -1) {
+                        if (urObj.reportedOn > -1) {
                             text = text.replaceAll(
                                 '$DRIVEDATE_DATE_CASUAL$',
-                                new Date(mapUrObj.getDriveDate()).toLocaleDateString(I18n.currentLocale(), { month: 'long', day: '2-digit' })
+                                new Date(urObj.reportedOn).toLocaleDateString(I18n.currentLocale(), { month: 'long', day: '2-digit' })
                             );
                         }
                         else {
@@ -1708,10 +1879,10 @@
                             text = text.replaceAll('$DRIVEDATE_DAYS_AGO$', '');
                     }
                     if (text.includes('$DRIVEDATE_TIME$')) {
-                        if (mapUrObj.getDriveDate() > -1) {
+                        if (urObj.reportedOn > -1) {
                             text = text.replaceAll(
                                 '$DRIVEDATE_TIME$',
-                                new Date(mapUrObj.getDriveDate()).toLocaleTimeString(
+                                new Date(urObj.reportedOn).toLocaleTimeString(
                                     I18n.currentLocale(),
                                     { hour: '2-digit', minute: '2-digit', timeZoneName: 'short' }
                                 )
@@ -1722,16 +1893,16 @@
                         }
                     }
                     if (text.includes('$DRIVEDATE_TIME_CASUAL$')) {
-                        if (mapUrObj.getDriveDate() > -1)
-                            text = text.replaceAll('$DRIVEDATE_TIME_CASUAL$', convertTimeOfDayToCasual(new Date(mapUrObj.getDriveDate()).getHours()));
+                        if (urObj.reportedOn > -1)
+                            text = text.replaceAll('$DRIVEDATE_TIME_CASUAL$', convertTimeOfDayToCasual(new Date(urObj.reportedOn).getHours()));
                         else
                             text = text.replaceAll('$DRIVEDATE_TIME_CASUAL$', '');
                     }
                     if (text.includes('$DRIVEDATE_TIME_CASUALMODE$')) {
                         if (_mapUpdateRequests[urId]?.urceData) {
                             const driveDaysAgo = _mapUpdateRequests[urId].urceData.driveDaysOld,
-                                driveHour = new Date(mapUrObj.getDriveDate()).getHours();
-                            let dayOfWeek = new Date(mapUrObj.getDriveDate()).getDay(),
+                                driveHour = new Date(urObj.reportedOn).getHours();
+                            let dayOfWeek = new Date(urObj.reportedOn).getDay(),
                                 casualText;
                             if ((driveDaysAgo < 21) && (driveHour > -1) && (driveHour < 4))
                                 dayOfWeek = (dayOfWeek > 0) ? dayOfWeek - 1 : 6;
@@ -1791,8 +1962,10 @@
                 }
             }
             if (text.includes('$URD')) {
-                if (mapUrObj.getAttribute('description'))
-                    text = text.replace(/("?\$URD\$?"?)+/gmi, `"${mapUrObj.getAttribute('description')}"`).replace(/\n+/gmi, '');
+                if (urObj.description) {
+                    const urDescription = urObj.description.replace(/^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*:\s*/, '');
+                    text = text.replace(/("?\$URD\$?"?)+/gmi, `"${urDescription}"`).replace(/\n+/gmi, '');
+                }
                 else
                     text = text.replace(/("?\$URD\$?"?)+/gmi, '');
             }
@@ -1803,12 +1976,12 @@
                     text = text.replaceAll('$CUSTOMTAGLINE$', '');
             }
             if (text.includes('$URTYPE$'))
-                text = text.replaceAll('$URTYPE$', mapUrObj.getTypeText());
+                text = text.replaceAll('$URTYPE$', urObj.updateRequestType);
             if (text.includes('$PERMALINK$')) {
-                if (mapUrObj) {
+                if (urObj) {
                     // 2024.03.21: The location object changed in previous version of WME, but URC-E wasn't fixed for it until now.
                     // const lonLat = convertTo4326(mapUrObj.getLocation().x, mapUrObj.getLocation().y),
-                    const [lon, lat] = mapUrObj.getLocation().coordinates,
+                    const [lon, lat] = urObj.geometry.coordinates,
                         urlParams = new URLSearchParams(window.location.search);
                     const urPermalink = `https://${document.location.hostname.replace(/beta/i, 'www')}${document.location.pathname}?${(urlParams.get('env') ? `env=${urlParams.get('env')}&` : '')}lon=${lon.toFixed(5)}&lat=${lat.toFixed(5)}&s=20489175039&zoomLevel=17&mapUpdateRequest=${urId}`;
                     text = text.replaceAll('$PERMALINK$', urPermalink);
@@ -1821,8 +1994,8 @@
                 text = text.replaceAll('$URID$', urId);
         }
         if (replaceVars && text.includes('$CLOSED_NOR_EMAIL_TAG$')) {
-            if ((_settings.perCommentListSettings[_currentCommentList].tagEmail.length > 0) && (W.loginManager.user.getUsername().length > 0))
-                text = text.replaceAll('$CLOSED_NOR_EMAIL_TAG$', `Since this report is closed, please send further correspondence to ${_settings.perCommentListSettings[_currentCommentList].tagEmail} and include ${W.loginManager.user.getUsername()} in the subject line.`);
+            if ((_settings.perCommentListSettings[_currentCommentList].tagEmail.length > 0) && (sdk.State.getUserInfo().userName.length > 0))
+                text = text.replaceAll('$CLOSED_NOR_EMAIL_TAG$', `Since this report is closed, please send further correspondence to ${_settings.perCommentListSettings[_currentCommentList].tagEmail} and include ${sdk.State.getUserInfo().userName} in the subject line.`);
             else
                 text = text.replaceAll('$CLOSED_NOR_EMAIL_TAG$', '');
         }
@@ -1833,27 +2006,30 @@
                 text = text.replaceAll('$TAG_EMAIL$', '');
         }
         if (replaceVars && text.includes('$USERNAME')) {
-            if (W.loginManager.user.getUsername())
-                text = text.replace(/(\$USERNAME\$?)+/gmi, W.loginManager.user.getUsername());
+            if (sdk.State.getUserInfo().userName)
+                text = text.replace(/(\$USERNAME\$?)+/gmi, sdk.State.getUserInfo().userName);
             else
                 text = text.replace(/(\$USERNAME\$?)+/gmi, '');
         }
+        const selId = (selFeatures && (selFeatures.ids.length > 0)) ? selFeatures.ids[0] : 0;
         if (replaceVars && text.includes('$PLACE_NAME$')) {
-            const placeObj = W.selectionManager.getSelectedDataModelObjects()[0];
-            if (placeObj?.getType() === 'venue') {
-                if (placeObj.isResidential() === true)
+            const placeObj = (selId) ? sdk.DataModel.Venues.getById( { venueId: selId } ) : null;
+            if (selFeatures?.objectType === 'venue') {
+                if (placeObj.isResidential === true)
                     text = text.replaceAll('$PLACE_NAME$', I18n.t('objects.venue.fields.residential'));
                 else
-                    text = text.replaceAll('$PLACE_NAME$', ((placeObj.getName().length > 0) ? placeObj.getName() : I18n.t('urce.tools.UnknownVenueName')));
+                    text = text.replaceAll('$PLACE_NAME$', ((placeObj.name.length > 0) ? placeObj.name : I18n.t('urce.tools.UnknownVenueName')));
             }
             else {
                 WazeWrap.Alerts.error(_SCRIPT_SHORT_NAME, I18n.t('urce.prompts.PlaceNameInsertError'));
             }
         }
         if (replaceVars && text.includes('$PLACE_ADDRESS$')) {
-            const placeObj = W.selectionManager.getSelectedDataModelObjects()[0];
-            if ((placeObj?.type === 'venue') && placeObj.getAddress(W.model).format())
-                text = text.replaceAll('$PLACE_ADDRESS$', placeObj.getAddress(W.model).format());
+            //const placeObj = W.selectionManager.getSelectedDataModelObjects()[0];
+            const placeAddr = (selId && (selFeatures?.objectType === 'venue')) ? sdk.DataModel.Venues.getAddress( { venueId: selId } ) : null;
+            if (!placeAddr?.isEmpty) {
+                text = text.replaceAll('$PLACE_ADDRESS$', placeAddr.houseNumber + ' ' + placeAddr.street.name);
+            }
             else
                 WazeWrap.Alerts.error(_SCRIPT_SHORT_NAME, I18n.t('urce.prompts.PlaceAddressInsertError'));
         }
@@ -1869,7 +2045,7 @@
     async function handleClickedShortcut() {
         const shortcut = this.id.substring(14);
         doSpinner('handleClickedShortcut', true);
-        let domElement = await getDomElement('textarea[id^=wz-textarea-]', '.overlay-container wz-card[class^="panel"].problem-edit div[class^="container"] .body .conversation .new-comment-text');
+        let domElement = await getDomElement('textarea[id^=wz-textarea-]', DOM_NEW_COMMENT_TEXT);
         if (!domElement) {
             handleReadyError(false, true, 'handleClickedShortcut', true, 'UR panel comment box is missing.');
             return;
@@ -1992,7 +2168,7 @@
                 doSpinner('handleClickedShortcut', false);
                 return;
             }
-            domElement = await getDomElement('textarea[id^=wz-textarea-]', '.overlay-container wz-card[class^="panel"].problem-edit div[class^="container"] .body .conversation .new-comment-text');
+            domElement = await getDomElement('textarea[id^=wz-textarea-]', DOM_NEW_COMMENT_TEXT);
             if (!domElement) {
                 logWarning('Timed out waiting for DOM elements before setting value of comment box after clicking a shortcut with setSelectionRange.');
             }
@@ -2005,7 +2181,7 @@
             }
         }
         else if (useCurrVal) {
-            domElement = await getDomElement('textarea[id^=wz-textarea-]', '.overlay-container wz-card[class^="panel"].problem-edit div[class^="container"] .body .conversation .new-comment-text');
+            domElement = await getDomElement('textarea[id^=wz-textarea-]', DOM_NEW_COMMENT_TEXT);
             if (!domElement) {
                 logWarning('Timed out waiting for DOM elements before setting value of comment box after clicking a shortcut without setSelectionRange.');
             }
@@ -2051,7 +2227,7 @@
             cursorPos,
             newCursorPos,
             postNls = 0;
-        let domElement = await getDomElement('textarea[id^=wz-textarea-]', '.overlay-container wz-card[class^="panel"].problem-edit div[class^="container"] .body .conversation .new-comment-text');
+        let domElement = await getDomElement('textarea[id^=wz-textarea-]', DOM_NEW_COMMENT_TEXT);
         if (!domElement) {
             logError('UR panel comment box is missing at beginning of postUrComment function.');
             handleReadyError(false, true, 'postUrComment', true, 'UR panel comment box is missing.');
@@ -2096,7 +2272,7 @@
             logError(I18n.t('urce.prompts.CommentTooLong'));
         }
         else {
-            domElement = await getDomElement('textarea[id^=wz-textarea-]', '.overlay-container wz-card[class^="panel"].problem-edit div[class^="container"] .body .conversation .new-comment-text');
+            domElement = await getDomElement('textarea[id^=wz-textarea-]', DOM_NEW_COMMENT_TEXT);
             if (!domElement) {
                 logError('Timed out waiting on text box to set value with setSelectionRange.');
                 handleReadyError(false, true, 'postUrComment', true, 'UR panel comment box is missing.');
@@ -2144,16 +2320,36 @@
     }
 
     function getUsernameAndRank(userId) {
-        const userObj = W.model.users.getObjectById(userId);
-        let username,
-            rank;
-        if (userObj) {
-            username = userObj.getAttribute('userName') || userId;
-            rank = userObj.getRank() + 1;
+        let username = "",
+            rank = '?';
+        if (typeof userId == 'number') {
+            const userObj = W.model.users.getObjectById(userId);
+            if (userObj) {
+                username = userObj.getAttribute('userName') || userId;
+                rank = userObj.getRank() + 1;
+            }
+            else if (_IGNORED_USER_IDS.includes(userId)) {
+                username = 'Map_Team';
+                rank = 6;
+            }
+            else {
+                username = userId;
+                rank = '?';
+            }
+        }
+        else if (typeof userId === 'undefined') {
+            username = 'Unknown';
         }
         else {
+            _wmeUserId = W.loginManager.user.getID();
+            _wmeUserName = sdk.State.getUserInfo().userName;
+            _wmeUserRank = sdk.State.getUserInfo().rank + 1;
             username = userId;
-            rank = '?';
+            if (username == _wmeUserName) rank = _wmeUserRank;
+            else {
+                const u = sdk.DataModel.Users.getByUserName( { userName: userId });
+                if (u) { rank = u.rank + 1; }
+            }
         }
         return { username, rank };
     }
@@ -2360,19 +2556,22 @@
                     const docFrags = document.createDocumentFragment(),
                         popupDelay = (Date.now() > popupDelayTime) ? -1 : (popupDelayTime - Date.now()),
                         ulElem = createElem('ul'),
-                        mapUrObj = W.model.mapUpdateRequests.getObjectById(markerId);
-                    if (mapUrObj.getLocation().urceRealX)
-                        x = mapUrObj.getLocation().urceRealX;
-                    else if (mapUrObj.getLocation().realX)
-                        x = mapUrObj.getLocation().realX;
+                        //mapUrObj = W.model.mapUpdateRequests.getObjectById(markerId),
+                        urObj = sdk.DataModel.MapUpdateRequests.getById({ mapUpdateRequestId: markerId }),
+                        geo = urObj.geometry;
+                    logDebug('markerMouseDown ur geo',geo);
+                    if (geo.urceRealX)
+                        x = geo.urceRealX;
+                    else if (geo.realX)
+                        x = geo.realX;
                     else
-                        ([x] = mapUrObj.getLocation().coordinates);
-                    if (mapUrObj.getLocation().urceRealY)
-                        y = mapUrObj.getLocation().urceRealY;
-                    else if (mapUrObj.getLocation().realY)
-                        y = mapUrObj.getLocation().realY;
+                        ([x] = geo.coordinates);
+                    if (geo.urceRealY)
+                        y = geo.urceRealY;
+                    else if (geo.realY)
+                        y = geo.realY;
                     else
-                        ([, y] = mapUrObj.getLocation().coordinates);
+                        ([, y] = geo.coordinates);
                     // 2024.03.21: The location object changed in previous version of WME, but URC-E wasn't fixed for it until now.
                     // const urPos = convertTo4326(x, y);
                     urLink = document.location.href;
@@ -2380,14 +2579,14 @@
                     popupX = unstackedX - parsePxString(W.map.getSegmentLayer().div.style.left) + popupXOffset + 20;
                     popupY = unstackedY - parsePxString(W.map.getSegmentLayer().div.style.top) + 20;
                     docFrags.appendChild(createElem('div', {
-                        style: 'font-weight:bold;', textContent: `${I18n.t('problems.panel.titles.map_update_request')} (${markerId}): ${I18n.t(`update_requests.types.${mapUrObj.getAttribute('type')}`)}`
+                        style: 'font-weight:bold;', textContent: `${I18n.t('problems.panel.titles.map_update_request')} (${markerId}): ${urObj.updateRequestType}`
                     }));
-                    if (!mapUrObj.getAttribute('description')) {
+                    if (!urObj.description) {
                         divElemRoot = createElem('div', { style: 'font-style:italic;', textContent: I18n.t('urce.mouseOver.NoDescription') });
                     }
                     else {
                         divElemRoot = createElem('div', {
-                            textContent: mapUrObj.getAttribute('description')
+                            textContent: urObj.description
                         });
                     }
                     docFrags.appendChild(divElemRoot);
@@ -2395,39 +2594,39 @@
                         divElemRoot = createElem('div', {
                             style: 'font-style:italic;', textContent: `${I18n.t('mte.edit.submitted')} ${parseDaysAgo(_mapUpdateRequests[markerId].urceData.driveDaysOld)} `
                         });
-                        if (mapUrObj.getDriveDate() > -1) {
-                            divElemRoot.textContent += `(${new Date(mapUrObj.getDriveDate()).toLocaleDateString('en-us')}`
-                                + ` ${new Date(mapUrObj.getDriveDate()).toLocaleTimeString('en-us')}) `;
+                        if (urObj.reportedOn > -1) {
+                            divElemRoot.textContent += `(${new Date(urObj.reportedOn).toLocaleDateString('en-us')}`
+                                + ` ${new Date(urObj.reportedOn).toLocaleTimeString('en-us')}) `;
                         }
-                        if (mapUrObj.getAttribute('guestUserName')) {
+                      /*  if (mapUrObj.getAttribute('guestUserName')) {
                             divElemRoot.textContent += I18n.t('urce.mouseOver.ViaLivemap');
                             if (mapUrObj.getAttribute('guestUserName') !== '')
                                 divElemRoot.textContent += ` by ${mapUrObj.getAttribute('guestUserName').replace(/<\/?[^>]+(>|$)/g, '')}`;
-                        }
+                        } */
                         docFrags.appendChild(divElemRoot);
                     }
-                    if ((mapUrObj.getAttribute('resolvedOn')) && (_mapUpdateRequests[markerId].urceData.resolveDaysAgo > -1)) {
+                    if ((urObj.resolvedOn) && (_mapUpdateRequests[markerId].urceData.resolveDaysAgo > -1)) {
                         docFrags.appendChild(createElem('div', {
                             style: 'font-style:italic;',
                             textContent: `${I18n.t('urce.urStatus.Closed')} ${parseDaysAgo(_mapUpdateRequests[markerId].urceData.resolveDaysAgo)} `
-                                + `(${new Date(mapUrObj.getAttribute('resolvedOn')).toLocaleDateString('en-us')}`
-                                + ` ${new Date(mapUrObj.getAttribute('resolvedOn')).toLocaleTimeString('en-us')})`
+                                + `(${new Date(urObj.resolvedOn).toLocaleDateString('en-us')}`
+                                + ` ${new Date(urObj.resolvedOn).toLocaleTimeString('en-us')})`
                         }));
                         divElemRoot = createElem('div', { style: 'font-style:italic;' });
                         divElemRoot.appendChild(createTextNode(`${I18n.t('urce.mouseOver.MarkedAs')} `));
-                        if (mapUrObj.getResolutionState() === 0)
+                        if (urObj.resolutionState == 'solved')
                             divElemRoot.appendChild(createTextNode(I18n.t('venues.update_requests.panel.solved')));
-                        else if (mapUrObj.getResolutionState() === 1)
+                        else if (urObj.resolutionState == 'not-identified')
                             divElemRoot.appendChild(createTextNode(I18n.t('urce.urStatus.NotIdentified')));
                         else
-                            divElemRoot.appendChild(createTextNode(I18n.t('segment.direction.0')));
-                        if (mapUrObj.getAttribute('resolvedBy')) {
+                            divElemRoot.appendChild(createTextNode(I18n.t('segment.direction.0'))); // Unknown
+                        if (urObj.resolvedBy) {
                             divElemRoot.appendChild(createTextNode(` ${I18n.t('element_history.changed_by')} `));
                             divElemRoot.appendChild(createElem('a', {
-                                href: sdk.DataModel.Users.getUserProfileLink({ userName: getUsernameAndRank(mapUrObj.getAttribute('resolvedBy')).username.toString() }),
-                                textContent: getUsernameAndRank(mapUrObj.getAttribute('resolvedBy')).username
+                                href: sdk.DataModel.Users.getUserProfileLink({ userName: urObj.resolvedBy }),
+                                textContent: urObj.resolvedBy
                             }));
-                            divElemRoot.appendChild(createTextNode(` (${getUsernameAndRank(mapUrObj.getAttribute('resolvedBy')).rank})`));
+                            divElemRoot.appendChild(createTextNode(` (${getUsernameAndRank(urObj.resolvedBy).rank})`));
                         }
                         docFrags.appendChild(divElemRoot);
                     }
@@ -2441,12 +2640,12 @@
                     if (_mapUpdateRequests[markerId].urceData.commentCount > 0) {
                         divElemRoot = createElem('div');
                         divElemRoot.appendChild(createTextNode(`${I18n.t('urce.mouseOver.FirstComment')}: ${parseDaysAgo(_mapUpdateRequests[markerId].urceData.firstCommentDaysOld)} ${I18n.t('element_history.changed_by')} `));
-                        if (_mapUpdateRequests[markerId].urceData.firstCommentBy === -1) {
+                        if (_mapUpdateRequests[markerId].urceData.firstCommentBy == _REPORTER_USER_NAME) {
                             divElemRoot.appendChild(createTextNode(I18n.t('conversation.reporter')));
                         }
                         else {
                             divElemRoot.appendChild(createElem('a', {
-                                href: sdk.DataModel.Users.getUserProfileLink({ userName: getUsernameAndRank(_mapUpdateRequests[markerId].urceData.firstCommentBy).username.toString() }),
+                                href: sdk.DataModel.Users.getUserProfileLink({ userName: getUsernameAndRank(_mapUpdateRequests[markerId].urceData.firstCommentBy).username }),
                                 textContent: getUsernameAndRank(_mapUpdateRequests[markerId].urceData.firstCommentBy).username
                             }));
                             divElemRoot.appendChild(createTextNode(` (${getUsernameAndRank(_mapUpdateRequests[markerId].urceData.firstCommentBy).rank})`));
@@ -2455,12 +2654,12 @@
                         if (_mapUpdateRequests[markerId].urceData.commentCount > 1) {
                             divElemRoot = createElem('div');
                             divElemRoot.appendChild(createTextNode(`${I18n.t('urce.mouseOver.LastComment')}: ${parseDaysAgo(_mapUpdateRequests[markerId].urceData.lastCommentDaysOld)} ${I18n.t('element_history.changed_by')} `));
-                            if (_mapUpdateRequests[markerId].urceData.lastCommentBy === -1) {
+                            if (_mapUpdateRequests[markerId].urceData.lastCommentBy == _REPORTER_USER_NAME) {
                                 divElemRoot.appendChild(createTextNode(I18n.t('conversation.reporter')));
                             }
                             else {
                                 divElemRoot.appendChild(createElem('a', {
-                                    href: sdk.DataModel.Users.getUserProfileLink({ userName: getUsernameAndRank(_mapUpdateRequests[markerId].urceData.lastCommentBy).username.toString() }),
+                                    href: sdk.DataModel.Users.getUserProfileLink({ userName: getUsernameAndRank(_mapUpdateRequests[markerId].urceData.lastCommentBy).username }),
                                     textContent: getUsernameAndRank(_mapUpdateRequests[markerId].urceData.lastCommentBy).username
                                 }));
                                 divElemRoot.appendChild(createTextNode(` (${getUsernameAndRank(_mapUpdateRequests[markerId].urceData.lastCommentBy).rank})`));
@@ -2848,12 +3047,15 @@
                     removed: []
                 }
             };
+        logDebug(`updateUrMapMarkers, arr len: ${mUrsObjArr.length}`);
         mUrsObjArr.forEach((mUrObj) => {
-            const mUrObjUrId = mUrObj.getID(),
+            const mUrObjUrId = mUrObj.id,
                 // 2024.03.21: UR markers layer is no longer a marker layer and is a feature layer in latest WME (v2.217-13-g1d79af085).
                 // marker = document.querySelector(`.map-problem.user-generated[data-id="${mUrObjUrId}"]`),
-                marker = W.userscripts.getFeatureElementByDataModel(mUrObj),
-                mUrObjUrceData = _mapUpdateRequests[mUrObjUrId];
+            mOldObj = W.model.mapUpdateRequests.getObjectById(mUrObjUrId),
+            mUrObjUrceData = _mapUpdateRequests[mUrObjUrId];
+            let marker = null;
+            if (mOldObj) marker = W.userscripts.getFeatureElementByDataModel(mOldObj);
             if (marker && mUrObjUrceData?.urceData) {
                 if (filter
                     && _settings.enableUrceUrFiltering
@@ -2863,6 +3065,7 @@
                 ) {
                     markerChanges.markers.hidden.push(mUrObjUrId);
                     marker.style.display = 'none';
+                    logDebug(`updMark ${mUrObjUrId} display none`);
                 }
                 else {
                     if (!marker.dataset.urceHasListeners) {
@@ -2873,6 +3076,7 @@
                     if (marker.style.display === 'none') {
                         markerChanges.markers.unhidden.push(mUrObjUrId);
                         marker.style.display = '';
+                        logDebug(`updMark ${mUrObjUrId} display normal`);
                     }
                     if (_settings.enableUrPillCounts || customMarkersEnabledCheck()) {
                         if (_settings.enableUrPillCounts) {
@@ -2882,13 +3086,13 @@
                                 urCountBackground = '#CCCCCC';
                             else if ((mUrObjUrceData.urceData.commentCount > 0) && (mUrObjUrceData.urceData.lastCommentDaysOld > (closeDays - 1)))
                                 urCountBackground = '#FF8B8B';
-                            else if (!mUrObjUrceData.urceData.commentsByMe && (mUrObjUrceData.urceData.lastCommentBy < 0) && (mUrObjUrceData.urceData.lastCommentDaysOld < closeDays))
+                            else if (!mUrObjUrceData.urceData.commentsByMe && (mUrObjUrceData.urceData.lastCommentBy == _REPORTER_USER_NAME) && (mUrObjUrceData.urceData.lastCommentDaysOld < closeDays))
                                 urCountBackground = '#FFCC99';
-                            else if (!mUrObjUrceData.urceData.commentsByMe && (mUrObjUrceData.urceData.lastCommentBy > -1) && (mUrObjUrceData.urceData.lastCommentDaysOld < closeDays))
+                            else if (!mUrObjUrceData.urceData.commentsByMe && (mUrObjUrceData.urceData.lastCommentBy != _REPORTER_USER_NAME) && (mUrObjUrceData.urceData.lastCommentDaysOld < closeDays))
                                 urCountBackground = '#FFFF99';
-                            else if (mUrObjUrceData.urceData.commentsByMe && (mUrObjUrceData.urceData.lastCommentBy < 0))
+                            else if (mUrObjUrceData.urceData.commentsByMe && (mUrObjUrceData.urceData.lastCommentBy == _REPORTER_USER_NAME))
                                 urCountBackground = '#79B5C7';
-                            else if (_wmeUserId === mUrObjUrceData.urceData.lastCommentBy)
+                            else if (_wmeUserName === mUrObjUrceData.urceData.lastCommentBy)
                                 urCountBackground = '#FFFFFF';
                             else
                                 urCountBackground = '#84FFFF';
@@ -2910,6 +3114,7 @@
                             if (document.getElementById(`urceCounters-${mUrObjUrId}`)) {
                                 markerChanges.pills.updated.push(mUrObjUrId);
                                 document.getElementById(`urceCounters-${mUrObjUrId}`).remove();
+                                logDebug(`updMark ${mUrObjUrId} exists, remove for now`);
                             }
                             else {
                                 markerChanges.pills.added.push(mUrObjUrId);
@@ -2933,10 +3138,12 @@
                                 textContent: tagContent
                             }));
                             marker.parentNode.appendChild(foreignObject);
+                            logDebug(`updMark ${mUrObjUrId} add pill`);
                         }
                         else if (document.getElementById(`urceCounters-${mUrObjUrId}`)) {
                             markerChanges.pills.removed.push(mUrObjUrId);
                             document.getElementById(`urceCounters-${mUrObjUrId}`).remove();
+                            logDebug(`updMark ${mUrObjUrId} remove, pills disabled`);
                         }
                         let status;
                         if (customMarkersEnabledCheck()) {
@@ -2955,6 +3162,7 @@
                         if (document.getElementById(`urceCounters-${mUrObjUrId}`)) {
                             markerChanges.pills.removed.push(mUrObjUrId);
                             document.getElementById(`urceCounters-${mUrObjUrId}`).remove();
+                            logDebug(`updMark ${mUrObjUrId} remove, pills not enabled`);
                         }
                         removeCustomMarker(mUrObjUrId);
                     }
@@ -2964,9 +3172,11 @@
                 if (document.getElementById(`urceCounters-${mUrObjUrId}`)) {
                     markerChanges.pills.removed.push(mUrObjUrId);
                     document.getElementById(`urceCounters-${mUrObjUrId}`).remove();
+                    logDebug(`updMark ${mUrObjUrId} remove, no marker`);
                 }
                 removeCustomMarker(mUrObjUrId);
                 markerChanges.markers.missing.push(mUrObjUrId);
+                logDebug(`missingMarkers for ${mUrObjUrId}`);
                 missingMarkerObjs.push(mUrObj);
             }
         });
@@ -2988,8 +3198,10 @@
             logDebug(`Updated custom markers for UR(s): ${markerChanges.customMarkers.updated.join(', ')} (Total: ${markerChanges.customMarkers.updated.length})`);
         if (markerChanges.customMarkers.removed.length > 0)
             logDebug(`Removed custom markers for UR(s): ${markerChanges.customMarkers.removed.join(', ')} (Total: ${markerChanges.customMarkers.removed.length})`);
-        if ((missingMarkerObjs.length > 0) && (tries < 20))
-            window.setTimeout(updateUrMapMarkers, 100, missingMarkerObjs, filter, tries + 1);
+        if ((missingMarkerObjs.length > 0) && (tries < 4)) {
+            logDebug(`calling updMapMark w timeout in missingMarkers`);
+            window.setTimeout(updateUrMapMarkers, 500, missingMarkerObjs, filter, tries + 1);
+        }
     }
 
     async function updateUrceData(mUrsObjArr) {
@@ -2997,12 +3209,21 @@
         let reopenPanel = false;
         if (!mUrsObjArr)
             return Promise.resolve();
-        const eg = getOLMapExtent(),
+        logDebug(`updateUrceData, arr len: ${mUrsObjArr.length}`);
+        const expoly = turf.bboxPolygon(sdk.Map.getMapExtent()),
+            //eg = getOLMapExtent(),
             processMUrObjs = [...mUrsObjArr],
             reminderDays = _restrictionsEnforce.reminderDays || _settings.perCommentListSettings[_currentCommentList].reminderDays || 0,
             closeDays = _restrictionsEnforce.closeDays || _settings.perCommentListSettings[_currentCommentList].closeDays || 7,
             tagRegex = /^.*?\[(ROADWORKS|CONSTRUCTION|CLOSURE|EVENT|NOTE|WSLM|BOG|BOTG|DIFFICULT)\].*$/gim,
-            tagUsernameRegex = new RegExp(` ${W.loginManager.user.getUsername()} `, 'gi'),
+            tagUsernameRegex = new RegExp(` ${sdk.State.getUserInfo().userName} `, 'gi'),
+            isUserInList = (userName, userListStr) => {
+                const userListArr = userListStr.split(',');
+                for (let i = 0; i < userListArr.length; i++) {
+                    if (userName == userListArr[i]) { return true; }
+                }
+                return false;
+            },
             getUserIdsToCheck = (usersToCheck) => {
                 if (usersToCheck.length > 0) {
                     // eslint-disable-next-line array-callback-return, consistent-return
@@ -3015,10 +3236,10 @@
                 }
                 return [];
             },
-            checkCommentedUsers = (userIdsToCheck, userIds) => {
+            checkCommentedUsers = (userListToCheck, userIds) => {
                 let retVal = false;
-                userIdsToCheck.forEach((userId) => {
-                    if (userIds.includes(+userId))
+                userIds.forEach((userId) => {
+                    if (isUserInList(userId, userListToCheck))
                         retVal = true;
                 });
                 return retVal;
@@ -3027,7 +3248,7 @@
             const autoSentRemindersFor = [],
                 // 2023.04.05.01: Lowered to 400 due to request header size limits experienced by ojlaw
                 chunk = processMUrObjs.splice(0, 400),
-                urIds = chunk.map((a) => a.getID());
+                urIds = chunk.map((a) => getID(a));
             let includingKeyword,
                 keywordIncludingRegex,
                 notIncludingKeyword,
@@ -3050,68 +3271,82 @@
             // eslint-disable-next-line no-await-in-loop
             const urSessions = await getUpdateRequestSessions(urIds);
             for (let idx = 0, { length } = chunk; idx < length; idx++) {
-                const urId = chunk[idx].getAttribute('id'),
+                const urId = getID(chunk[idx]),
                     urSessionsObj = urSessions[urId];
                 if (urSessionsObj) {
-                    const comments = urSessionsObj.getAttribute('comments');
+                    const comments = urSessionsObj.comments; //getAttribute('comments');
+                    for (let ic=0; ic<comments.length; ic++) {
+                        let cm = comments[ic];
+                        if (!cm.userName) { cm.userName = W.model.users.getObjectById(cm.userID)?.attributes.userName; }
+                    }
                     let autoSendReminder = false;
+                    const rep = getReportedOn(chunk[idx]);
+                    const resolv = getResolvedOn(chunk[idx]);
                     let urceData = {
                         commentCount: comments.length,
                         commentsByMe: false,
-                        commentUserIds: [],
+                        commentUserNames: [],
                         containsSquareBrackets: false,
                         customType: -1,
-                        driveDaysOld: (chunk[idx].getDriveDate()) ? daysAgo(chunk[idx].getDriveDate()) : -1,
-                        firstCommentBy: -2,
+                        driveDaysOld: (rep) ? daysAgo(rep) : -1,
+                        firstCommentBy: '',
                         firstCommentDaysOld: -1,
                         fullText: '',
                         hideByStatusClosedBy: false,
                         hideUr: false,
                         hideWithCommentBy: false,
                         hideWithoutCommentBy: false,
-                        inMapExtent: eg.intersectsBounds(chunk[idx].getOLGeometry().getBounds()),
+                        inMapExtent: turf.booleanIntersects( expoly, getGeometry(chunk[idx])),
                         keywordIncluding: false,
                         keywordNotIncluding: false,
-                        lastCommentBy: -2,
+                        lastCommentBy: '',
                         lastCommentDaysOld: -1,
                         needsClosed: false,
                         needsReminder: false,
                         reporterHasCommented: false,
-                        resolveDaysAgo: (chunk[idx].getAttribute('resolvedOn')) ? daysAgo(chunk[idx].getAttribute('resolvedOn')) : undefined,
+                        resolveDaysAgo: (resolv) ? daysAgo(resolv) : undefined,
                         tagType: -1,
                         waiting: false
                     };
                     if (urceData.commentCount > 0) {
                         urceData.firstCommentDaysOld = daysAgo(comments[0].createdOn);
-                        urceData.firstCommentBy = +comments[0].userID;
+                        urceData.firstCommentBy = comments[0].userName;
                         urceData.lastCommentDaysOld = daysAgo(comments[(urceData.commentCount - 1)].createdOn);
-                        urceData.lastCommentBy = +comments[(urceData.commentCount - 1)].userID;
-                        urceData.fullText += (chunk[idx].getAttribute('description')) ? `${chunk[idx].getAttribute('description')} ` : '';
+                        urceData.lastCommentBy = comments[(urceData.commentCount - 1)].userName;
+                        urceData.fullText += (chunk[idx].description) ? `${chunk[idx].description} ` : '';
                         for (let commentIdx = 0, { commentCount } = urceData; commentIdx < commentCount; commentIdx++) {
                             urceData.fullText += `${comments[commentIdx].text} `;
-                            urceData.commentUserIds.push(comments[commentIdx].userID);
+                            urceData.commentUserNames.push(comments[commentIdx].userName);
                         }
                         if (/\[\s*\S+[\s\S]*\]/m.test(urceData.fullText))
                             urceData.containsSquareBrackets = true;
-                        if (urceData.commentUserIds.includes(_wmeUserId))
+                        if (urceData.commentUserNames.includes(_wmeUserName))
                             urceData.commentsByMe = true;
-                        if (urceData.commentUserIds.includes(-1))
+                        if (checkCommentedUsers(_REPORTER_USER_NAME, urceData.commentUserNames) === true)
                             urceData.reporterHasCommented = true;
-                        if (chunk[idx].getOpenState() && urceData.commentCount === 1) {
+                        if (!urceData.lastCommentBy) {
+                            const oldSes = W.model.updateRequestSessions.getObjectById(urId);
+                            const com = oldSes.attributes.comments;
+                            const lcom = com[com.length -1];
+                            const lu = lcom.userID;
+                            const {username,rank} = getUsernameAndRank(lu);
+                            urceData.lastCommentBy = username;
+                        }
+                        if (chunk[idx].isOpen && urceData.commentCount === 1) {
                             if ((reminderDays !== 0) && (_restrictionsEnforce.reminderDays !== 0) && (urceData.lastCommentDaysOld > (reminderDays - 1))) {
                                 if ((_settings.perCommentListSettings[_currentCommentList].autoSendReminders || (_restrictionsEnforce.autoSendReminders === true))
                                     && (_restrictionsEnforce.autoSendReminders !== false)
                                     && _defaultComments.dr.commentNum
-                                    && (urceData.lastCommentBy > 1)
-                                    && (_wmeUserId === urceData.lastCommentBy || _IGNORED_USER_IDS.includes(urceData.lastCommentBy))
+                                    && (urceData.lastCommentBy)
+                                    && (_wmeUserName === urceData.lastCommentBy || _IGNORED_USER_NAMES.includes(urceData.lastCommentBy))
                                     && urceData.inMapExtent
                                     && !urceData.containsSquareBrackets
-                                    && ((+W.loginManager.user.getRank() > 2) || ((+W.loginManager.user.getRank() === 2) && W.loginManager.user.getAttribute('isAreaManager')))
-                                    && !chunk[idx].getAttribute('autoSentReminder')
+                                    && ((+sdk.State.getUserInfo().rank > 2) || ((+sdk.State.getUserInfo().rank === 2) && sdk.State.getUserInfo().isAreaManager))
+                                    && !chunk[idx].autoSentReminder
                                     && !_autoSentReminderUrIds.has(+urId)
                                 ){
                                     autoSendReminder = true;
-                                    chunk[idx].setAttribute('autoSentReminder', true);
+                                    chunk[idx].autoSentReminder = true;
                                     _autoSentReminderUrIds.add(+urId);
                                 }
                                 else
@@ -3124,10 +3359,10 @@
                                 urceData.waiting = true;
                             }
                         }
-                        if (chunk[idx].getOpenState() && (urceData.commentCount > 1)) {
-                            if (urceData.lastCommentBy > 1) {
+                        if (chunk[idx].isOpen && (urceData.commentCount > 1)) {
+                            if (urceData.lastCommentBy != _REPORTER_USER_NAME) {
                                 if ((closeDays > 0) && (urceData.lastCommentDaysOld > (closeDays - 1))) {
-                                    if (_wmeUserId === urceData.lastCommentBy || _IGNORED_USER_IDS.includes(urceData.lastCommentBy))
+                                    if (_wmeUserName === urceData.lastCommentBy || _IGNORED_USER_NAMES.includes(urceData.lastCommentBy))
                                         urceData.needsClosed = true;
                                     else if (urceData.lastCommentDaysOld < (reminderDays + closeDays))
                                         urceData.waiting = true;
@@ -3141,27 +3376,27 @@
                         }
                     }
                     else {
-                        urceData.fullText += (chunk[idx].getAttribute('description')) ? chunk[idx].getAttribute('description') : '';
+                        urceData.fullText += (chunk[idx].description) ? chunk[idx].description : '';
                     }
-                    if (!chunk[idx].getOpenState() && _settings.hideByStatusClosedBy && (_settings.hideByStatusClosedByUsers.length > 0)) {
-                        const userIdsToCheck = getUserIdsToCheck(_settings.hideByStatusClosedByUsers);
-                        if ((userIdsToCheck.length > 0) && userIdsToCheck.includes(chunk[idx].getAttribute('resolvedBy')))
+                    if (!chunk[idx].isOpen && _settings.hideByStatusClosedBy && (_settings.hideByStatusClosedByUsers.length > 0)) {
+                        //const userIdsToCheck = getUserIdsToCheck(_settings.hideByStatusClosedByUsers);
+                        if (isUserInList(chunk[idx].resolvedBy, _settings.hideByStatusClosedByUsers))
                             urceData.hideByStatusClosedBy = true;
                     }
                     if (_settings.hideWithCommentBy && (_settings.hideWithCommentByUsers.length > 0)) {
-                        const userIdsToCheck = getUserIdsToCheck(_settings.hideWithCommentByUsers);
-                        if ((userIdsToCheck.length > 0) && (urceData.commentUserIds.length > 0)) {
-                            if (checkCommentedUsers(userIdsToCheck, urceData.commentUserIds) === true)
+                        //const userIdsToCheck = getUserIdsToCheck(_settings.hideWithCommentByUsers);
+                        if (urceData.commentUserNames.length > 0) {
+                            if (checkCommentedUsers(_settings.hideWithCommentByUsers, urceData.commentUserNames) === true)
                                 urceData.hideWithCommentBy = true;
                         }
                     }
                     if (_settings.hideWithoutCommentBy && (_settings.hideWithoutCommentByUsers.length > 0)) {
-                        const userIdsToCheck = getUserIdsToCheck(_settings.hideWithoutCommentByUsers);
-                        if ((userIdsToCheck.length > 0) && (urceData.commentUserIds.length > 0)) {
-                            if (checkCommentedUsers(userIdsToCheck, urceData.commentUserIds) !== true)
+                        //const userIdsToCheck = getUserIdsToCheck(_settings.hideWithoutCommentByUsers);
+                        if (urceData.commentUserNames.length > 0) {
+                            if (checkCommentedUsers(_settings.hideWithoutCommentByUsers, urceData.commentUserNames) !== true)
                                 urceData.hideWithoutCommentBy = true;
                         }
-                        else if (urceData.commentUserIds.length === 0) {
+                        else if (urceData.commentUserNames.length === 0) {
                             urceData.hideWithoutCommentBy = true;
                         }
                     }
@@ -3171,7 +3406,7 @@
                     if (urceData.tagType !== -1) {
                         urceData.customType = convertTagToCustomType(urceData.tagType);
                     }
-                    else if (chunk[idx].getAttribute('type') === 23) {
+                    else if (chunk[idx].updateRequestType === 23) {
                         urceData.customType = 98;
                     }
                     else if (_settings.customMarkersCustom && (_settings.customMarkersCustomText.length > 0) && new RegExp(`\\[${_settings.customMarkersCustomText.replace(/[[\]]+/gim, '')}\\]`).test(urceData.fullText)) {
@@ -3185,13 +3420,13 @@
                         urceData.keywordIncluding = true;
                     if (keywordNotIncludingRegex && !keywordNotIncludingRegex.test(urceData.fullText))
                         urceData.keywordNotIncluding = true;
-                    if ((urceData.tagType === -1) && (chunk[idx].getAttribute('type') === 23))
+                    if ((urceData.tagType === -1) && (chunk[idx].updateRequestType === 23))
                         urceData.customType = 98;
                     else if (urceData.tagType === -1)
                         urceData.customType = -1;
                     if ((urceData.tagType === -1) || _settings.replaceTagNameWithEditorName) {
                         if (_settings.replaceTagNameWithEditorName && tagUsernameRegex.test(urceData.fullText))
-                            urceData.tagType = W.loginManager.user.getUsername();
+                            urceData.tagType = sdk.State.getUserInfo().userName;
                         else if (!urceData.tagType)
                             urceData.tagType = -1;
                     }
@@ -3203,7 +3438,7 @@
                                 // eslint-disable-next-line no-await-in-loop
                                 const autoPostReminderCommentResult = await autoPostReminderComment(urId);
                                 if (autoPostReminderCommentResult.error) {
-                                    chunk[idx].setAttribute('autoSentReminder', false);
+                                    chunk[idx].autoSentReminder = false;
                                     _autoSentReminderUrIds.delete(+urId);
                                     if (autoPostReminderCommentResult.message === 'zoomIn')
                                         logDebug(`Did not auto post reminder comment due to zoom being less than 10 (Zoom: ${sdk.Map.getZoomLevel()}) for urId ${urId}.`);
@@ -3216,11 +3451,13 @@
                                         commentCount: urceData.commentCount + 1,
                                         commentsByMe: true,
                                         lastCommentDaysOld: 0,
-                                        lastCommentBy: _wmeUserId,
+                                        lastCommentBy: _wmeUserName,
                                         needsReminder: false,
                                         waiting: true
                                     });
                                     const selectedUrId = W.map.getLayerByName('update_requests')?.features?.filter((feature) => feature.attributes?.wazeFeature?.isSelected)[0]?.attributes?.wazeFeature?.id || -1;
+                                    const ur = sdk.DataModel.MapUpdateRequests.getById({ mapUpdateRequestId: _selUr.urId });
+                                    logDebug(`Auto sent, selUR ${selectedUrId}, open stat for urId ${_selUr.urId} is ${ur.isOpen}`);
                                     if (selectedUrId === _selUr.urId)
                                         reopenPanel = true;
                                     updateMarkersArr.push(chunk[idx]);
@@ -3244,28 +3481,28 @@
                         || (_settings.hideByStatusSolved && (chunk[idx].getResolutionState() === 0))
                         || (_settings.hideByStatusClosedBy && urceData.hideByStatusClosedBy)
                         // Types
-                        || (_settings.hideByTypeBlockedRoad && (chunk[idx].getAttribute('type') === 19))
-                        || (_settings.hideByTypeGeneralError && (chunk[idx].getAttribute('type') === 10))
-                        || (_settings.hideByTypeIncorrectAddress && (chunk[idx].getAttribute('type') === 7))
-                        || (_settings.hideByTypeIncorrectJunction && (chunk[idx].getAttribute('type') === 12))
-                        || (_settings.hideByTypeIncorrectRoute && (chunk[idx].getAttribute('type') === 8))
-                        || (_settings.hideByTypeIncorrectStreetPrefixOrSuffix && (chunk[idx].getAttribute('type') === 22))
-                        || (_settings.hideByTypeIncorrectTurn && (chunk[idx].getAttribute('type') === 6))
-                        || (_settings.hideByTypeMissingBridgeOverpass && (chunk[idx].getAttribute('type') === 13))
-                        || (_settings.hideByTypeMissingExit && (chunk[idx].getAttribute('type') === 15))
-                        || (_settings.hideByTypeMissingLandmark && (chunk[idx].getAttribute('type') === 18))
-                        || (_settings.hideByTypeMissingOrInvalidSpeedLimit && (chunk[idx].getAttribute('type') === 23))
-                        || (_settings.hideByTypeMissingRoad && (chunk[idx].getAttribute('type') === 16))
-                        || (_settings.hideByTypeMissingRoundabout && (chunk[idx].getAttribute('type') === 9))
-                        || (_settings.hideByTypeMissingStreetName && (chunk[idx].getAttribute('type') === 21))
-                        || (_settings.hideByTypeTurnNotAllowed && (chunk[idx].getAttribute('type') === 11))
+                        || (_settings.hideByTypeBlockedRoad && (chunk[idx].updateRequestType == 'BLOCKED_ROAD' /*19*/))
+                        || (_settings.hideByTypeGeneralError && (chunk[idx].updateRequestType == 'INCORRECT_GENERAL_ERROR' /*10*/))
+                        || (_settings.hideByTypeIncorrectAddress && (chunk[idx].updateRequestType == 'INCORRECT_ADDRESS' /*7*/))
+                        || (_settings.hideByTypeIncorrectJunction && (chunk[idx].updateRequestType == 'INCORRECT_JUNCTION' /*12*/))
+                        || (_settings.hideByTypeIncorrectRoute && (chunk[idx].updateRequestType == 'INCORRECT_ROUTE' /*8*/))
+                        || (_settings.hideByTypeIncorrectStreetPrefixOrSuffix && (chunk[idx].updateRequestType == 22))
+                        || (_settings.hideByTypeIncorrectTurn && (chunk[idx].updateRequestType == 'INCORRECT_TURN' /*6*/))
+                        || (_settings.hideByTypeMissingBridgeOverpass && (chunk[idx].updateRequestType == 'MISSING_BRIDGE_OVERPASS' /*13*/))
+                        || (_settings.hideByTypeMissingExit && (chunk[idx].updateRequestType == 'MISSING_EXIT' /*15*/))
+                        || (_settings.hideByTypeMissingLandmark && (chunk[idx].updateRequestType == 18))
+                        || (_settings.hideByTypeMissingOrInvalidSpeedLimit && (chunk[idx].updateRequestType == 23))
+                        || (_settings.hideByTypeMissingRoad && (chunk[idx].updateRequestType == 'MISSING_ROAD' /*16*/))
+                        || (_settings.hideByTypeMissingRoundabout && (chunk[idx].updateRequestType == 'INCORRECT_MISSING_ROUNDABOUT' /*9*/))
+                        || (_settings.hideByTypeMissingStreetName && (chunk[idx].updateRequestType == 21))
+                        || (_settings.hideByTypeTurnNotAllowed && (chunk[idx].updateRequestType == 'TURN_NOT_ALLOWED' /*11*/))
                         || (_settings.hideByTypeUndefined
-                            && (!chunk[idx].getAttribute('type')
-                                || (chunk[idx].getAttribute('type') > 23)
-                                || (chunk[idx].getAttribute('type') < 6)
-                                || (chunk[idx].getAttribute('type') === 17)
-                                || (chunk[idx].getAttribute('type') === 20)))
-                        || (_settings.hideByTypeWrongDrivingDirection && (chunk[idx].getAttribute('type') === 14))
+                            && (!chunk[idx].updateRequestType
+                                || (chunk[idx].updateRequestType > 23)
+                                || (chunk[idx].updateRequestType < 6)
+                                || (chunk[idx].updateRequestType === 17)
+                                || (chunk[idx].updateRequestType === 20)))
+                        || (_settings.hideByTypeWrongDrivingDirection && (chunk[idx].updateRequestType == 'WRONG_DRIVING_DIRECTIONS' /*14*/))
                         // Tags
                         || (_settings.hideByTaggedBog && (urceData.customType === 6))
                         || (_settings.hideByTaggedClosure && (urceData.customType === 2))
@@ -3287,10 +3524,10 @@
                             && (!chunk[idx]?.getAttribute('description') || (chunk[idx]?.getAttribute('description')?.length === 0) || (chunk[idx]?.getAttribute('description') === '')))
                         || (_settings.hideWithCommentsFromMe && (urceData.commentsByMe))
                         || (_settings.hideWithoutCommentsFromMe && (!urceData.commentsByMe))
-                        || (_settings.hideLastCommentByMe && (urceData.lastCommentBy === _wmeUserId))
-                        || (_settings.hideLastCommentNotByMe && (urceData.lastCommentBy !== _wmeUserId))
-                        || (_settings.hideLastCommentByReporter && (urceData.lastCommentBy === -1))
-                        || (_settings.hideLastCommentNotByReporter && (urceData.lastCommentBy > 0))
+                        || (_settings.hideLastCommentByMe && (urceData.lastCommentBy === _wmeUserName))
+                        || (_settings.hideLastCommentNotByMe && (urceData.lastCommentBy !== _wmeUserName))
+                        || (_settings.hideLastCommentByReporter && (urceData.lastCommentBy == _REPORTER_USER_NAME))
+                        || (_settings.hideLastCommentNotByReporter && (urceData.lastCommentBy != _REPORTER_USER_NAME))
                         || (_settings.hideByCommentCountLessThan && (urceData.commentCount < _settings.hideByCommentCountLessThanNumber))
                         || (_settings.hideByCommentCountMoreThan && (urceData.commentCount > _settings.hideByCommentCountMoreThanNumber))
                         || (_settings.hideByAgeOfFirstCommentLessThan && (urceData.commentCount > 0) && (urceData.firstCommentDaysOld < _settings.hideByAgeOfFirstCommentLessThanDaysOld))
@@ -3324,6 +3561,7 @@
             const zoomLevel = sdk.Map.getZoomLevel(),
                 filter = !(((_settings.disableFilteringAboveZoom && (zoomLevel < _settings.disableFilteringAboveZoomLevel))
                             || (_settings.disableFilteringBelowZoom && (zoomLevel > _settings.disableFilteringBelowZoomLevel))));
+            logDebug(`calling updMapMark in updateUrceData`);
             updateUrMapMarkers(updateMarkersArr, filter);
         }
         if (reopenPanel)
@@ -3335,6 +3573,7 @@
         if (!mUrsObjArr)
             return Promise.resolve();
         doSpinner('handleUrLayer', true);
+        logDebug(`handleUrLayer, arr len: ${mUrsObjArr.length}`);
         const zoomLevel = sdk.Map.getZoomLevel();
         filter = (filter !== undefined) ? filter : !(((_settings.disableFilteringAboveZoom && (zoomLevel < _settings.disableFilteringAboveZoomLevel))
                                                     || (_settings.disableFilteringBelowZoom && (zoomLevel > _settings.disableFilteringBelowZoomLevel))));
@@ -3352,7 +3591,7 @@
             logDebug('Updating UR markers from being added through UR overflow handling.');
         else
             logDebug(`Updating UR markers that appeared after a ${phase} event.`);
-        mUrsObjArr.sort((a, b) => a.getID() - b.getID());
+        mUrsObjArr.sort((a, b) => a.id - b.id);
         if (phase === 'init')
             _markerCountOnInit = mUrsObjArr.length;
         if ((phase === 'overflow') && _initialUrLayerScan) {
@@ -3362,6 +3601,7 @@
                 _markerCountOnInit = mUrsObjArr.length;
         }
         await updateUrceData(mUrsObjArr);
+        logDebug(`calling updMapMark in handleUrLayer`);
         updateUrMapMarkers(mUrsObjArr, filter);
         // 2023.04.05.01: Used to check for conditions and either run handleUrOverflow or panel alert box or remove it. But now using W.app.on('change:loadingIssueTrackerMapData') event listener.
         if (phase !== 'overflow')
@@ -3369,7 +3609,7 @@
         doSpinner('handleUrLayer', false);
         return Promise.resolve();
     }
-
+/* - 2026.12.07 - disabling UR overflow code. Not sure if there is any way to do this with the SDK.
     function getOverflowUrsFromUrl(urlStr) {
         return new Promise((resolve) => {
             (async function retry(url, tries, toIndex) {
@@ -3445,12 +3685,15 @@
             return;
         }
         doSpinner('handleUrOverflow', true);
+        const [left, bottom, right, top] = sdk.Map.getMapExtent();
+        const vpBoundsFrom1 = { lon: left, lat: bottom };
+        const vpBoundsTo1 = { lon: right, lat: top };
         const baseUrl = `https://${document.location.host}${W.Config.paths.features}?language=en&mapUpdateRequestFilter=`
                 + `${((W.issueTrackerController.getOption('app').get('issueTrackerFilter').get('mapUpdateRequestsFilter').get('status') === 'BOTH') ? '3' : '1')}%2C0&bbox=`,
             vpBounds = getOLMapExtent().transform(W.map.getProjectionObject(), new OpenLayers.Projection('EPSG:4326')),
             vpBoundsFrom = { lon: vpBounds.left, lat: vpBounds.bottom },
-            vpBoundsTo = { lon: vpBounds.right, lat: vpBounds.top },
-            vpCenter = getOLMapExtent().getCenter().transform(W.map.getProjectionObject(), new OpenLayers.Projection('EPSG:4326')),
+            vpBoundsTo = { lon: vpBounds.right, lat: vpBounds.top };
+            const vpCenter = getOLMapExtent().getCenter().transform(W.map.getProjectionObject(), new OpenLayers.Projection('EPSG:4326')),
             processData = (data) => {
                 if (data.error) {
                     logWarning(data.error);
@@ -3507,7 +3750,7 @@
             getOverflowUrsFromUrl(url).then(processData);
         });
     }
-
+*/
     function mouseDown() {
         _mouseIsDown = true;
     }
@@ -3519,7 +3762,7 @@
 
     // 2026.07.04 - added this back to check if any URs now on screen and if so call handleUrLayer
     // 2023.04.05.01: With the removal of the handleUrOverflow call from this function, it and the event listener are no longer needed.
-    function invokeMoveEnd(evt) {
+    async function invokeMoveEnd(evt, tries=0) {
         /**
          * Enable Auto Refresh: Disabled 2023.03.29
          *      Due to W.controller.reloadData() causing issues with new Issue Tracker.
@@ -3527,20 +3770,27 @@
          *      wiping and reloading the model data. For now, this setting is disabled and the functionality has been replaced
          *      with the already working handleOverflow function (if the user has it enabled).
          */
+        const pend = W.app.attributes.pendingOperations.length;
+        if (pend > 0 && tries < 40) {
+            logDebug(tries + ' invokeMoveEnd - pending: ' + W.app.attributes.pendingOperations.join());
+            window.setTimeout(invokeMoveEnd, 100, evt, ++tries);
+            return;
+        }
+        checkRestrictions([{ type: 'moveend' }])
         const zoomLevel = sdk.Map.getZoomLevel();
         const ur = getMapUrsObjArr();
-        const eg = getOLMapExtent();
+        const eg = turf.bboxPolygon(sdk.Map.getMapExtent());
         let filter;
         let inCount = 0;
         for (let idx = 0; idx < ur.length; idx++) {
-            const inBounds = eg.intersectsBounds(ur[idx].getOLGeometry().getBounds())
-            if (ur[idx].isInBbox || inBounds) {
+            const inMapEx = turf.booleanIntersects( eg, ur[idx].geometry);
+            if (inMapEx) {
                 inCount++;
             }
         }
 
         if (inCount > 0) {
-            handleUrLayer('zoomEnd', filter, ur);
+            await handleUrLayer('moveEnd', filter, ur);
         }
 
         redrawUrOverlays();
@@ -3567,10 +3817,11 @@
             filter = !(((_settings.disableFilteringAboveZoom && (zoomLevel < _settings.disableFilteringAboveZoomLevel))
                         || (_settings.disableFilteringBelowZoom && (zoomLevel > _settings.disableFilteringBelowZoomLevel))));
         _filtersAppliedOnZoom = filter;
+        logDebug(`calling updMapMark in redrawUrOverlays`);
         updateUrMapMarkers(getMapUrsObjArr(), filter);
     }
 
-    function invokeZoomEnd(evt) {
+    async function invokeZoomEnd(evt, tries=0) {
         const zoomLevel = evt?.object?.zoom || sdk.Map.getZoomLevel();
         /**
          * Enable Auto Refresh: Disabled 2023.03.29
@@ -3584,6 +3835,12 @@
             return;
         }
          */
+        const pend = W.app.attributes.pendingOperations.length;
+        if (pend > 0 && tries < 40) {
+            logDebug(tries + ' invokeZoomEnd - pending: ' + W.app.attributes.pendingOperations.join());
+            window.setTimeout(invokeZoomEnd, 100, evt, ++tries);
+            return;
+        }
         let filter;
         if (_settings.disableFilteringAboveZoom || _settings.disableFilteringBelowZoom) {
             if (!_filtersAppliedOnZoom && _settings.disableFilteringAboveZoom && (zoomLevel > (_settings.disableFilteringAboveZoomLevel - 1)))
@@ -3597,20 +3854,22 @@
         }
         // 2023.04.05.01: Used to check for conditions and either run handleUrOverflow or panel alert box or remove it. But now using W.app.on('change:loadingIssueTrackerMapData') event listener.
         if (filter !== undefined || (_settings.perCommentListSettings[_currentCommentList].autoSendReminders || (_restrictionsEnforce.autoSendReminders === true)))
-            handleUrLayer('zoomEnd', filter, getMapUrsObjArr());
+            await handleUrLayer('zoomEnd', filter, getMapUrsObjArr());
 
         redrawUrOverlays();
     }
 
-    async function invokeModeChange(evt) {
-        if (evt?.changed?.mode === 1)
-            await initBackgroundTasks('disable', 'invokeModeChange');
-        else if (evt?.changed?.mode === 0)
-            await initBackgroundTasks('enable', 'invokeModeChange');
-        if ((evt?.changed?.mode === 0) || (evt?.changed?.isImperial === true) || (evt?.changed?.isImperial === false)) {
+    async function invokeSettingsChange(evt) {
+        //if (evt?.changed?.mode === 1)
+        //    await initBackgroundTasks('disable', 'invokeModeChange');
+        //else if (evt?.changed?.mode === 0)
+        //    await initBackgroundTasks('enable', 'invokeModeChange');
+        const us = sdk.Settings.getUserSettings();
+        if (_isImperial != us.isImperial) {
+            _isImperial = us.isImperial
             await changeCommentList(_currentCommentList, false, true);
             await checkRestrictions([{ type: 'modeChange' }]);
-            handleUrLayer('modeChange', undefined, getMapUrsObjArr());
+            await handleUrLayer('modeChange', undefined, getMapUrsObjArr());
         }
     }
 
@@ -3657,7 +3916,7 @@
                 logWarning(`Timed out trying to scroll to the bottom. commentCount: ${commentCountInt}, tries: ${tries}, retryInt: ${retryInt}, maxTries: ${maxTries}`);
                 return;
             }
-            const commentList = await getDomElement('.overlay-container wz-card[class^="panel"].problem-edit div[class^="container"] .body .conversation.section .conversation-view .comment-list');
+            const commentList = await getDomElement(DOM_COMMENT_LIST);
             if (commentList && (commentCountInt > 0)
                 && (commentCountInt === commentList.children.length)
                 && (!_settings.autoScrollComments
@@ -4169,7 +4428,7 @@
                 appendModeToggle = function () {
                     _settings[this.id.substring(3)] = this.checked;
                     if (W.problemsController.editController.adapter.problem) {
-                        document.querySelector('.overlay-container wz-card[class^="panel"].problem-edit div[class^="container"] .body .conversation .new-comment-text')
+                        document.querySelector(DOM_NEW_COMMENT_TEXT)
                             .shadowRoot.querySelector('textarea[id^=wz-textarea-]').style.backgroundColor = this.checked ? 'peachpuff' : '';
                     }
                     saveSettingsToStorage();
@@ -4333,7 +4592,7 @@
         if (perCommentListSettingsChanged)
             saveSettingsToStorage();
         const perCListSettings = _settings.perCommentListSettings[commentListIdx],
-            settingsChange = function () {
+            settingsChange = async function () {
                 const settingName = this.id.replace(/(_.+perCommentList_)/gmi, ''),
                     toggleDisabled = (elem) => {
                         elem.classList?.toggle('urceDisabled');
@@ -4363,7 +4622,7 @@
                             this.value = val;
                         _settings.perCommentListSettings[_currentCommentList][settingName] = val;
                         saveSettingsToStorage();
-                        handleUrLayer('settingsToggle', undefined, getMapUrsObjArr());
+                        await handleUrLayer('settingsToggle', undefined, getMapUrsObjArr());
                     }
                 }
                 if (settingName.includes('_useDefault')) {
@@ -4559,19 +4818,19 @@
                 await handleUrLayer('init', undefined, getMapUrsObjArr());
                 _initialUrLayerScan = false;
             }
-            if (!_saveButtonObserver.isObserving
-                || !_urPanelContainerObserver.isObserving
+            if ( // !_saveButtonObserver.isObserving ||
+                !_urPanelContainerObserver.isObserving
                 || !_urMarkerObserver.isObserving
                 || !_urceSidepanelContentObserver.isObserving
                 || !_userInfoTabContentObserver.isObserving
             ) {
                 logDebug('Enabling MOs.');
-                if (!_saveButtonObserver.isObserving) {
+                /*if (!_saveButtonObserver.isObserving) {
                     _saveButtonObserver.observe(document.getElementById('save-button'), {
                         childList: false, attributes: true, attributeOldValue: true, characterData: false, characterDataOldValue: false, subtree: false
                     });
                     _saveButtonObserver.isObserving = true;
-                }
+                } */
                 if (!_urPanelContainerObserver.isObserving) {
                     _urPanelContainerObserver.observe(document.getElementsByClassName('overlay-container')[0], {
                         childList: true, attributes: true, attributeOldValue: true, characterData: false, characterDataOldValue: false, subtree: true
@@ -4598,24 +4857,29 @@
                 }
             }
             logDebug('Registering event hooks.');
+            sdk.Events.on({ eventName: "wme-save-finished", eventHandler: handleAfterSave });
+            sdk.Events.on({ eventName: "wme-map-move-end", eventHandler: invokeMoveEnd });
+            sdk.Events.on({ eventName: "wme-update-request-panel-opened", eventHandler: delayHandleUpdateRequestContainer });
+            sdk.Events.on({ eventName: "wme-user-settings-changed", eventHandler: invokeSettingsChange });
+
             W.map.events.registerPriority('mousedown', null, mouseDown);
             W.map.events.register('zoomend', undefined, invokeZoomEnd);
-            W.map.events.register('moveend', undefined, invokeMoveEnd /*redrawUrOverlays*/);
+            //W.map.events.register('moveend', undefined, invokeMoveEnd /*redrawUrOverlays*/);
             W.map.events.register('mouseup', undefined, mouseUp);
-            W.prefs.on('change:isImperial', invokeModeChange);
+            //W.prefs.on('change:isImperial', invokeModeChange);
             W.model.mapUpdateRequests.on('objectsadded', mUrsAdded);
             W.model.mapUpdateRequests.on('objectsremoved', mUrsRemoved);
-            W.app.on('change:loadingIssueTrackerMapData', handleUrOverflow);
-            W.model.states.on('objectsadded', checkRestrictions);
-            W.model.countries.on('objectsadded', checkRestrictions);
+            //W.app.on('change:loadingIssueTrackerMapData', handleUrOverflow);
+            //W.model.states.on('objectsadded', checkRestrictions);
+            //W.model.countries.on('objectsadded', checkRestrictions);
         }
         else if (status === 'disable') {
-            if (_saveButtonObserver.isObserving || _urPanelContainerObserver.isObserving) {
+            if (/*_saveButtonObserver.isObserving ||*/ _urPanelContainerObserver.isObserving) {
                 logDebug('Disabling MOs.');
-                if (_saveButtonObserver.isObserving) {
+                /*if (_saveButtonObserver.isObserving) {
                     _saveButtonObserver.disconnect();
                     _saveButtonObserver.isObserving = false;
-                }
+                } */
                 if (_urPanelContainerObserver.isObserving) {
                     _urPanelContainerObserver.disconnect();
                     _urPanelContainerObserver.isObserving = false;
@@ -4634,15 +4898,19 @@
                 }
             }
             logDebug('Unregistering map.events event hook.');
+            sdk.Events.off({ eventName: "wme-save-finished", eventHandler: handleAfterSave });
+            sdk.Events.off({ eventName: "wme-map-move-end", eventHandler: invokeMoveEnd });
+            sdk.Events.off({ eventName: "wme-update-request-panel-opened", eventHandler: delayHandleUpdateRequestContainer });
+
             W.map.events.unregister('mousedown', undefined, mouseDown);
             W.map.events.unregister('zoomend', undefined, invokeZoomEnd);
-            W.map.events.unregister('moveend', undefined, invokeMoveEnd /*redrawUrOverlays*/);
+            //W.map.events.unregister('moveend', undefined, invokeMoveEnd /*redrawUrOverlays*/);
             W.map.events.unregister('mouseup', undefined, mouseUp);
             W.model.mapUpdateRequests.off('objectsadded', mUrsAdded);
             W.model.mapUpdateRequests.off('objectsremoved', mUrsRemoved);
-            W.app.off('change:loadingIssueTrackerMapData', handleUrOverflow);
-            W.model.states.off('objectsadded', checkRestrictions);
-            W.model.countries.off('objectsadded', checkRestrictions);
+            //W.app.off('change:loadingIssueTrackerMapData', handleUrOverflow);
+            //W.model.states.off('objectsadded', checkRestrictions);
+            //W.model.countries.off('objectsadded', checkRestrictions);
         }
         return Promise.resolve();
     }
@@ -4788,9 +5056,9 @@
                 + '.overlay-container wz-card[class^="panel"].problem-edit { width:380px; max-height:83vh; }'
                 + '.overlay-container wz-card[class^="panel"].problem-edit.problem-edit { --wz-card-width: 100%; }'
                 + '.overlay-container wz-card[class^="panel"].problem-edit>* { max-height:83vh; }'
-                + '.overlay-container wz-card[class^="panel"].problem-edit .conversation-view .comment-list { padding: 0px 6px; margin-bottom: 6px; max-height: 26vh; }'
-                + '.overlay-container wz-card[class^="panel"].problem-edit .conversation-view .new-comment-form .new-comment-text { margin-bottom: 0px; }'
-                + '.overlay-container wz-card[class^="panel"].problem-edit .conversation-view .comment .comment-title .date.urce { display: flex; justify-content: flex-end; margin-top: -4px; }'
+                + DOM_COMMENT_LIST + ' { padding: 0px 6px; margin-bottom: 6px; max-height: 26vh; }'
+                + DOM_NEW_COMMENT_TEXT + ' { margin-bottom: 0px; }'
+                + DOM_COMMENT_TITLE + ' .date.urce { display: flex; justify-content: flex-end; margin-top: -4px; }'
                 + '.overlay-container wz-card[class^="panel"].problem-edit div[class^="issuePanelHeader"] { padding-top: 5px; padding-bottom: 5px; font-size: 12px; line-height: 14px; padding-right: 0px; }'
                 + '.overlay-container wz-card[class^="panel"].problem-edit div[class^="issuePanelHeader"] h6[class^="mainTitle"] { font-size: 14px; line-height: 14px; }'
                 + '.overlay-container wz-card[class^="panel"].problem-edit div[class^="issuePanelHeader"] div[class^="dot"] { top: 6px; }'
@@ -4819,7 +5087,7 @@
     function initCommentsTab() {
         logDebug('Initializing Comments tab.');
         const zoomOutLinkClicked = function () {
-            if (document.querySelector('.overlay-container wz-card[class^="panel"].problem-edit div[class^="container"] .close-panel'))
+            if (document.querySelector(DOM_CLOSE_BUTTON))
                 autoCloseUrPanel();
             sdk.Map.setZoomLevel({ zoomLevel: +this.getAttribute('zoomTo')});
         };
@@ -5825,6 +6093,7 @@
         if (_initError && !structureOnly)
             return Promise.resolve();
         logDebug('Initializing GUI.');
+
         injectCss();
         if (!document.getElementById('urceDiv')) {
             const disableUrMarkerPopups = () => {
@@ -5839,12 +6108,12 @@
         }
         if (firstCall) {
             const docFrags = document.createDocumentFragment(),
-                { tabLabel, tabPane } = W.userscripts.registerSidebarTab('URC-E'),
                 urceUrFilteringToggle = (evt) => {
                     evt.stopPropagation();
                     document.getElementById('_cbenableUrceUrFiltering').click();
                 };
             // Tab Label
+            const { tabLabel, tabPane } = await sdk.Sidebar.registerScriptTab();
             docFrags.appendChild(createElem('img', { id: 'urceIcon', class: 'URCE-tabIcon', src: GM_info.script.icon }));
             docFrags.appendChild(
                 createElem('span', { id: 'urceUrMarkerProcessingSpinner', class: 'fa fa-spinner URCE-spinner', title: I18n.t('urce.mouseOver.URMarkerProcessingInactive') })
@@ -5856,8 +6125,8 @@
             );
             tabLabel.appendChild(docFrags);
             tabLabel.title = 'URC-E';
-            tabLabel.style.display = 'flex';
-            tabLabel.style.justifyContent = 'center';
+            //tabLabel.style.display = 'flex';
+            //tabLabel.style.justifyContent = 'center';
             // Tab Pane
             docFrags.appendChild(createElem('span', { class: 'URCE-spanTitle', textContent: _SCRIPT_SHORT_NAME }));
             docFrags.appendChild(createElem('span', { class: 'URCE-spanVersion', textContent: _SCRIPT_VERSION }));
@@ -5887,7 +6156,6 @@
             docFrags.appendChild(divElemRoot);
             tabPane.appendChild(docFrags);
             tabPane.id = 'sidepanel-urc-e';
-            await W.userscripts.waitForElementConnected(tabPane);
             Object.assign(document.getElementById('sidepanel-urc-e').parentElement.style, { width: 'auto', padding: '0 15px' });
             showScriptInfoAlert();
         }
@@ -5903,7 +6171,7 @@
         return new Promise((resolve, reject) => {
             logDebug('Initializing available comment lists.');
             const postProcess = function (errorText) {
-                if (errorText && _STATIC_ONLY_USERS.includes(W.loginManager.user.getUsername())) {
+                if (errorText && _STATIC_ONLY_USERS.includes(sdk.State.getUserInfo().userName)) {
                     _commentLists.push({
                         idx: 1, name: 'Custom', status: 'enabled', type: 'static', oldVarName: 'Custom', listOwner: 'Custom', gSheetRange: ''
                     });
@@ -5987,7 +6255,7 @@
         return new Promise((resolve, reject) => {
             logDebug('Initializing auto switch setup.');
             const postProcess = function (errorText) {
-                if (!errorText || (errorText && _STATIC_ONLY_USERS.includes(W.loginManager.user.getUsername())))
+                if (!errorText || (errorText && _STATIC_ONLY_USERS.includes(sdk.State.getUserInfo().userName)))
                     resolve();
                 else
                     reject(new Error(errorText));
@@ -6046,7 +6314,7 @@
         return new Promise((resolve, reject) => {
             logDebug('Initializing restrictions.');
             const postProcess = function (errorText) {
-                if (!errorText || (errorText && _STATIC_ONLY_USERS.includes(W.loginManager.user.getUsername())))
+                if (!errorText || (errorText && _STATIC_ONLY_USERS.includes(sdk.State.getUserInfo().userName)))
                     resolve();
                 else
                     reject(new Error(errorText));
@@ -6168,6 +6436,10 @@
         log('Initializing.');
         checkUrceVersion();
         _wmeUserId = W.loginManager.user.getID();
+        _wmeUserName = sdk.State.getUserInfo().userName;
+        _wmeUserRank = sdk.State.getUserInfo().rank + 1;
+        const us = sdk.Settings.getUserSettings();
+        _isImperial = us.isImperial
         await loadSettingsFromStorage(false, false);
         const urIdInUrl = +window.location.search.split('mapUpdateRequest=')[1],
             afterInitGuiError = (divElem) => document.getElementById('panel-urce-comments')?.replaceChildren(divElem),
@@ -6182,8 +6454,8 @@
                                 if (W.model.mapUpdateRequests.getObjectArray().length > _markerCountOnInit)
                                     handleUrLayer('init_end', undefined, getMapUrsObjArr());
                                 _markerCountOnInit = -1;
-                                if (W.model.mapUpdateRequests.getObjectArray().length > 499)
-                                    handleUrOverflow({ changed: { loadingIssueTrackerMapData: false } });
+                                //if (W.model.mapUpdateRequests.getObjectArray().length > 499)
+                                //    handleUrOverflow({ changed: { loadingIssueTrackerMapData: false } });
                                 maskBoxes(undefined, true, 'init', (urIdInUrl > 0));
                             });
                         }
@@ -6282,7 +6554,7 @@
         return new Promise((resolve, reject) => {
             logDebug('Loading translations.');
             const postProcess = function (errorText) {
-                if (errorText && !_STATIC_ONLY_USERS.includes(W.loginManager.user.getUsername()))
+                if (errorText && !_STATIC_ONLY_USERS.includes(sdk.State.getUserInfo().userName))
                     reject(new Error(errorText));
                 else
                     resolve();
