@@ -1028,20 +1028,21 @@
         }
         else {
             await updateUrceData(getMapUrsObjArr([_selUr.urId]));
-            if (!domElem.querySelector('#urceDaysAgo')) {
-                domElem.querySelector('span.date').style.float = 'right';
+            if (!domElem.querySelector('[class^="date"].urce')) {
+                const dateSpan = domElem.querySelector('span[class^="date"]');
+                if (dateSpan)
+                    dateSpan.style.float = 'right';
                 domElem.shadowRoot.appendChild(createElem('style', {
                     textContent: '.key-with-image-wrapper, .key-wrapper { width: 100% } '
                         + '.wz-list-item, .wz-list-item.with-subtitle { --wz-list-item-vertical-padding: 0px !important; margin: 2px 0px !important; }'
                 }));
-                const divElemRoot = createElem('div', { class: 'date urce' });
-                divElemRoot.appendChild(createElem('div', {
+                domElem.firstChild.appendChild(createElem('div', {
+                    class: `${dateSpan?.className || 'date'} urce`,
                     textContent: `(${parseDaysAgo(daysAgo(W.model.updateRequestSessions.getObjectById(_selUr.urId).getAttribute('comments')[(_mapUpdateRequests[_selUr.urId].urceData.commentCount - 1)]?.createdOn ?? 0))})`
                 }));
-                domElem.firstChild.appendChild(divElemRoot);
             }
             if (_settings.reverseCommentSort) {
-                const commentList = await getDomElement('.overlay-container wz-card[class^="panel"].problem-edit div[class^="container"] .body .conversation.section .conversation-view .comment-list'),
+                const commentList = await getDomElement('.overlay-container wz-card[class^="panel"].problem-edit div[class^="container"] .body .conversation.section [class^="conversationView"] [class^="commentList"]'),
                     numComments = commentList.children.length;
                 domElem.remove();
                 commentList.insertBefore(domElem, commentList.firstChild);
@@ -1217,31 +1218,33 @@
             }
         }
         if (_mapUpdateRequests[_selUr.urId].urceData.commentCount > 0) {
-            if (!(await getDomElement('.overlay-container wz-card[class^="panel"].problem-edit div[class^="container"] .body .conversation .comment .comment-title'))) {
+            if (!(await getDomElement('.overlay-container wz-card[class^="panel"].problem-edit div[class^="container"] .body .conversation [class^="comment"] [class^="commentTitle"]'))) {
                 handleReadyError(false, false, '', false, 'isConversationLoaded: loadingConversation');
             }
             else {
-                const comments = document.querySelectorAll('.overlay-container wz-card[class^="panel"].problem-edit div[class^="container"] .body .conversation .comment .comment-title');
+                const comments = document.querySelectorAll('.overlay-container wz-card[class^="panel"].problem-edit div[class^="container"] .body .conversation [class^="comment"] [class^="commentTitle"]');
                 //for (let idx = 0, { commentCount } = _mapUpdateRequests[_selUr.urId].urceData; idx < commentCount; idx++) {
                 for (let idx = 0; idx < comments.length; idx++) {
                     const currComment = comments[idx];
-                    if (currComment.getElementsByClassName('date urce')?.length === 0) {
-                        currComment.querySelector('span.date').style.float = 'right';
+                    if (!currComment.querySelector('[class^="date"].urce')) {
+                        const dateSpan = currComment.querySelector('span[class^="date"]');
+                        if (dateSpan)
+                            dateSpan.style.float = 'right';
                         currComment.parentElement.shadowRoot.appendChild(createElem('style', {
                             textContent: '.key-with-image-wrapper, .key-wrapper { width: 100% } '
                                 + '.wz-list-item, .wz-list-item.with-subtitle { --wz-list-item-vertical-padding: 0px !important; margin: 2px 0px !important; }'
                         }));
                         currComment.appendChild(createElem('div', {
-                            class: 'date urce', textContent: `(${parseDaysAgo(daysAgo(urSessionsObj.getAttribute('comments')[idx].createdOn))})`
+                            class: `${dateSpan?.className || 'date'} urce`, textContent: `(${parseDaysAgo(daysAgo(urSessionsObj.getAttribute('comments')[idx].createdOn))})`
                         }));
                     }
                 }
             }
             if (_settings.reverseCommentSort && (_mapUpdateRequests[_selUr.urId].urceData.commentCount > 1)) {
-                const commentList = await getDomElement('.overlay-container wz-card[class^="panel"].problem-edit div[class^="container"] .body .conversation.section .conversation-view .comment-list');
+                const commentList = await getDomElement('.overlay-container wz-card[class^="panel"].problem-edit div[class^="container"] .body .conversation.section [class^="conversationView"] [class^="commentList"]');
                 if (commentList) {
                     const docFrags = document.createDocumentFragment(),
-                        reverseCommentList = [...commentList.querySelectorAll('wz-list-item.comment')].reverse();
+                        reverseCommentList = [...commentList.querySelectorAll('wz-list-item[class^="comment"]')].reverse();
                     reverseCommentList.forEach((el) => docFrags.appendChild(el));
                     commentList.replaceChildren(docFrags);
                 }
@@ -1256,7 +1259,7 @@
                 domElement.style.display = 'none';
         }
         (await getDomElement('.overlay-container wz-card[class^="panel"].problem-edit div[class^="container"] i.w-icon-recenter'))?.addEventListener('click', recenterOnUr);
-        domElement = await getDomElement('textarea[id^=wz-textarea-]', '.overlay-container wz-card[class^="panel"].problem-edit div[class^="container"] .body .conversation .new-comment-text');
+        domElement = await getDomElement('textarea[id^=wz-textarea-]', '.overlay-container wz-card[class^="panel"].problem-edit div[class^="container"] .body .conversation [class^="newCommentText"]');
         if (!domElement) {
             handleReadyError(true, true, 'handleUpdateRequestContainer', false, '');
             return;
@@ -1337,14 +1340,14 @@
             divElemDivDiv.appendChild(createElem('div', { class: 'currentDateText', textContent: `- ${I18n.t('urce.urPanel.CurrentDate')}` }));
             divElemDiv.appendChild(divElemDivDiv);
             divElemRoot.appendChild(divElemDiv);
-            domElement = document.querySelector('.overlay-container wz-card[class^="panel"].problem-edit div[class^="container"] .body .conversation .new-comment-form');
+            domElement = document.querySelector('.overlay-container wz-card[class^="panel"].problem-edit div[class^="container"] .body .conversation [class^="newCommentForm"]');
             domElement.insertBefore(divElemRoot, domElement.firstChild);
         }
-        (await getDomElement('.overlay-container wz-card[class^="panel"].problem-edit div[class^="container"] .body .conversation .new-comment-form .send-button'))?.addEventListener('click', clickedSendToSendComment);
-        (await getDomElement('.overlay-container wz-card[class^="panel"].problem-edit div[class^="container"] .body .conversation .new-comment-form .send-button'))?.shadowRoot.appendChild(createElem('style', {
+        (await getDomElement('.overlay-container wz-card[class^="panel"].problem-edit div[class^="container"] .body .conversation [class^="newCommentForm"] [class^="sendButton"]'))?.addEventListener('click', clickedSendToSendComment);
+        (await getDomElement('.overlay-container wz-card[class^="panel"].problem-edit div[class^="container"] .body .conversation [class^="newCommentForm"] [class^="sendButton"]'))?.shadowRoot.appendChild(createElem('style', {
             textContent: '.wz-button.md { height: 30px !important; min-width: 60px !important; max-widt: 140px !important; padding: 0px 10px !important; overflow: hidden; }'
         }));
-        (await getDomElement('.overlay-container wz-card[class^="panel"].problem-edit div[class^="container"] .body .conversation .new-comment-form .new-comment-text'))?.shadowRoot.appendChild(createElem('style', {
+        (await getDomElement('.overlay-container wz-card[class^="panel"].problem-edit div[class^="container"] .body .conversation [class^="newCommentForm"] [class^="newCommentText"]'))?.shadowRoot.appendChild(createElem('style', {
             textContent: '.wz-textarea textarea { font-size: 13px !important; line-height: 14px; padding: 6px !important; } '
                 + '.wz-textarea .length-text { font-size: 12px !important; padding: 2px 6px 0px 0px !important; }'
         }));
@@ -1355,7 +1358,7 @@
             _urDataStateObserver.isObserving = true;
         }
         if (!_urCommentsObserver.isObserving) {
-            _urCommentsObserver.observe(document.querySelector('.overlay-container wz-card[class^="panel"].problem-edit div[class^="container"] .body .conversation.section .conversation-view .comment-list'), {
+            _urCommentsObserver.observe(document.querySelector('.overlay-container wz-card[class^="panel"].problem-edit div[class^="container"] .body .conversation.section [class^="conversationView"] [class^="commentList"]'), {
                 childList: true, attributes: false, attributeOldValue: false, characterData: false, characterDataOldValue: false, subtree: false
             });
             _urCommentsObserver.isObserving = true;
@@ -1437,17 +1440,17 @@
                 title = I18n.t('urce.prompts.PlaceNameFound');
             else
                 title = I18n.t('urce.prompts.VarFound').replaceAll('$VARSFOUND$', varsFound.join(', '));
-            document.querySelector('.overlay-container wz-card[class^="panel"].problem-edit div[class^="container"] .body .conversation .new-comment-form .send-button').setAttribute('title', title);
+            document.querySelector('.overlay-container wz-card[class^="panel"].problem-edit div[class^="container"] .body .conversation [class^="newCommentForm"] [class^="sendButton"]').setAttribute('title', title);
         }
-        else if (document.querySelector('.overlay-container wz-card[class^="panel"].problem-edit div[class^="container"] .body .conversation .new-comment-form .send-button').disabled) {
-            document.querySelector('.overlay-container wz-card[class^="panel"].problem-edit div[class^="container"] .body .conversation .new-comment-form .send-button').disabled = false;
-            document.querySelector('.overlay-container wz-card[class^="panel"].problem-edit div[class^="container"] .body .conversation .new-comment-form .send-button').setAttribute('title', '');
+        else if (document.querySelector('.overlay-container wz-card[class^="panel"].problem-edit div[class^="container"] .body .conversation [class^="newCommentForm"] [class^="sendButton"]').disabled) {
+            document.querySelector('.overlay-container wz-card[class^="panel"].problem-edit div[class^="container"] .body .conversation [class^="newCommentForm"] [class^="sendButton"]').disabled = false;
+            document.querySelector('.overlay-container wz-card[class^="panel"].problem-edit div[class^="container"] .body .conversation [class^="newCommentForm"] [class^="sendButton"]').setAttribute('title', '');
         }
     }
 
     async function handleClickedComment(commentNum, doubleClick) {
         _selUr.doubleClick = doubleClick;
-        const domElement = await getDomElement('textarea[id^=wz-textarea-]', '.overlay-container wz-card[class^="panel"].problem-edit div[class^="container"] .body .conversation .new-comment-text');
+        const domElement = await getDomElement('textarea[id^=wz-textarea-]', '.overlay-container wz-card[class^="panel"].problem-edit div[class^="container"] .body .conversation [class^="newCommentText"]');
         if (!domElement) {
             logWarning('No comment box found after clicking a comment from the list.');
             WazeWrap.Alerts.info(_SCRIPT_SHORT_NAME, I18n.t('urce.prompts.NoCommentBox'));
@@ -1514,8 +1517,8 @@
     }
 
     async function autoClickSendButton() {
-        (await getDomElement('.overlay-container wz-card[class^="panel"].problem-edit div[class^="container"] .body .conversation .new-comment-form .send-button'))?.click();
-        (await getDomElement('textarea[id^=wz-textarea-]', '.overlay-container wz-card[class^="panel"].problem-edit div[class^="container"] .body .conversation .new-comment-text'))
+        (await getDomElement('.overlay-container wz-card[class^="panel"].problem-edit div[class^="container"] .body .conversation [class^="newCommentForm"] [class^="sendButton"]'))?.click();
+        (await getDomElement('textarea[id^=wz-textarea-]', '.overlay-container wz-card[class^="panel"].problem-edit div[class^="container"] .body .conversation [class^="newCommentText"]'))
             ?.removeEventListener('autoclicksendbutton', autoClickSendButton);
     }
 
@@ -1869,7 +1872,7 @@
     async function handleClickedShortcut() {
         const shortcut = this.id.substring(14);
         doSpinner('handleClickedShortcut', true);
-        let domElement = await getDomElement('textarea[id^=wz-textarea-]', '.overlay-container wz-card[class^="panel"].problem-edit div[class^="container"] .body .conversation .new-comment-text');
+        let domElement = await getDomElement('textarea[id^=wz-textarea-]', '.overlay-container wz-card[class^="panel"].problem-edit div[class^="container"] .body .conversation [class^="newCommentText"]');
         if (!domElement) {
             handleReadyError(false, true, 'handleClickedShortcut', true, 'UR panel comment box is missing.');
             return;
@@ -1992,7 +1995,7 @@
                 doSpinner('handleClickedShortcut', false);
                 return;
             }
-            domElement = await getDomElement('textarea[id^=wz-textarea-]', '.overlay-container wz-card[class^="panel"].problem-edit div[class^="container"] .body .conversation .new-comment-text');
+            domElement = await getDomElement('textarea[id^=wz-textarea-]', '.overlay-container wz-card[class^="panel"].problem-edit div[class^="container"] .body .conversation [class^="newCommentText"]');
             if (!domElement) {
                 logWarning('Timed out waiting for DOM elements before setting value of comment box after clicking a shortcut with setSelectionRange.');
             }
@@ -2005,7 +2008,7 @@
             }
         }
         else if (useCurrVal) {
-            domElement = await getDomElement('textarea[id^=wz-textarea-]', '.overlay-container wz-card[class^="panel"].problem-edit div[class^="container"] .body .conversation .new-comment-text');
+            domElement = await getDomElement('textarea[id^=wz-textarea-]', '.overlay-container wz-card[class^="panel"].problem-edit div[class^="container"] .body .conversation [class^="newCommentText"]');
             if (!domElement) {
                 logWarning('Timed out waiting for DOM elements before setting value of comment box after clicking a shortcut without setSelectionRange.');
             }
@@ -2051,7 +2054,7 @@
             cursorPos,
             newCursorPos,
             postNls = 0;
-        let domElement = await getDomElement('textarea[id^=wz-textarea-]', '.overlay-container wz-card[class^="panel"].problem-edit div[class^="container"] .body .conversation .new-comment-text');
+        let domElement = await getDomElement('textarea[id^=wz-textarea-]', '.overlay-container wz-card[class^="panel"].problem-edit div[class^="container"] .body .conversation [class^="newCommentText"]');
         if (!domElement) {
             logError('UR panel comment box is missing at beginning of postUrComment function.');
             handleReadyError(false, true, 'postUrComment', true, 'UR panel comment box is missing.');
@@ -2096,7 +2099,7 @@
             logError(I18n.t('urce.prompts.CommentTooLong'));
         }
         else {
-            domElement = await getDomElement('textarea[id^=wz-textarea-]', '.overlay-container wz-card[class^="panel"].problem-edit div[class^="container"] .body .conversation .new-comment-text');
+            domElement = await getDomElement('textarea[id^=wz-textarea-]', '.overlay-container wz-card[class^="panel"].problem-edit div[class^="container"] .body .conversation [class^="newCommentText"]');
             if (!domElement) {
                 logError('Timed out waiting on text box to set value with setSelectionRange.');
                 handleReadyError(false, true, 'postUrComment', true, 'UR panel comment box is missing.');
@@ -3657,7 +3660,7 @@
                 logWarning(`Timed out trying to scroll to the bottom. commentCount: ${commentCountInt}, tries: ${tries}, retryInt: ${retryInt}, maxTries: ${maxTries}`);
                 return;
             }
-            const commentList = await getDomElement('.overlay-container wz-card[class^="panel"].problem-edit div[class^="container"] .body .conversation.section .conversation-view .comment-list');
+            const commentList = await getDomElement('.overlay-container wz-card[class^="panel"].problem-edit div[class^="container"] .body .conversation.section [class^="conversationView"] [class^="commentList"]');
             if (commentList && (commentCountInt > 0)
                 && (commentCountInt === commentList.children.length)
                 && (!_settings.autoScrollComments
@@ -4169,7 +4172,7 @@
                 appendModeToggle = function () {
                     _settings[this.id.substring(3)] = this.checked;
                     if (W.problemsController.editController.adapter.problem) {
-                        document.querySelector('.overlay-container wz-card[class^="panel"].problem-edit div[class^="container"] .body .conversation .new-comment-text')
+                        document.querySelector('.overlay-container wz-card[class^="panel"].problem-edit div[class^="container"] .body .conversation [class^="newCommentText"]')
                             .shadowRoot.querySelector('textarea[id^=wz-textarea-]').style.backgroundColor = this.checked ? 'peachpuff' : '';
                     }
                     saveSettingsToStorage();
@@ -4788,9 +4791,9 @@
                 + '.overlay-container wz-card[class^="panel"].problem-edit { width:380px; max-height:83vh; }'
                 + '.overlay-container wz-card[class^="panel"].problem-edit.problem-edit { --wz-card-width: 100%; }'
                 + '.overlay-container wz-card[class^="panel"].problem-edit>* { max-height:83vh; }'
-                + '.overlay-container wz-card[class^="panel"].problem-edit .conversation-view .comment-list { padding: 0px 6px; margin-bottom: 6px; max-height: 26vh; }'
-                + '.overlay-container wz-card[class^="panel"].problem-edit .conversation-view .new-comment-form .new-comment-text { margin-bottom: 0px; }'
-                + '.overlay-container wz-card[class^="panel"].problem-edit .conversation-view .comment .comment-title .date.urce { display: flex; justify-content: flex-end; margin-top: -4px; }'
+                + '.overlay-container wz-card[class^="panel"].problem-edit [class^="conversationView"] [class^="commentList"] { padding: 0px 6px; margin-bottom: 6px; max-height: 26vh; }'
+                + '.overlay-container wz-card[class^="panel"].problem-edit [class^="conversationView"] [class^="newCommentForm"] [class^="newCommentText"] { margin-bottom: 0px; }'
+                + '.overlay-container wz-card[class^="panel"].problem-edit [class^="conversationView"] [class^="comment"] [class^="commentTitle"] [class^="date"].urce { display: flex; justify-content: flex-end; margin-top: -4px; }'
                 + '.overlay-container wz-card[class^="panel"].problem-edit div[class^="issuePanelHeader"] { padding-top: 5px; padding-bottom: 5px; font-size: 12px; line-height: 14px; padding-right: 0px; }'
                 + '.overlay-container wz-card[class^="panel"].problem-edit div[class^="issuePanelHeader"] h6[class^="mainTitle"] { font-size: 14px; line-height: 14px; }'
                 + '.overlay-container wz-card[class^="panel"].problem-edit div[class^="issuePanelHeader"] div[class^="dot"] { top: 6px; }'
