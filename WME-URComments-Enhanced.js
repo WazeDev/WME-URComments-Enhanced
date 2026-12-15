@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name        WME URComments-Enhanced
 // @namespace   https://greasyfork.org/users/166843
-// @version     2026.12.13.01
+// @version     2026.12.15.01
 // @description URComments-Enhanced (URC-E) handle WME update requests more quickly and efficiently. Also adds many UR filtering options, ability to change the markers, and more!
 // @grant       GM_xmlhttpRequest
 // @match       https://beta.waze.com/*editor*
@@ -84,16 +84,7 @@
         _policyTrustedHTML,
         _policyUntrustedHTML;
 
-    let DOM_SEND_BUTTON      = '.overlay-container wz-card[class^="panel"].problem-edit div[class^="container"] .body .conversation .new-comment-form .send-button',
-        DOM_COMMENT_LIST     = '.overlay-container wz-card[class^="panel"].problem-edit div[class^="container"] .body .conversation.section .comment-list',
-        DOM_NEW_COMMENT_TEXT = '.overlay-container wz-card[class^="panel"].problem-edit div[class^="container"] .body .conversation .new-comment-text',
-        DOM_NEW_COMMENT_FORM = '.overlay-container wz-card[class^="panel"].problem-edit div[class^="container"] .body .conversation .new-comment-form',
-        DOM_COMMENT_TITLE    = '.overlay-container wz-card[class^="panel"].problem-edit div[class^="container"] .body .conversation .comment .comment-title',
-        DOM_CTL_CONTAINER    = '.overlay-container wz-card[class^="panel"].problem-edit .actions .content form[class^="controlsContainer"]',
-        DOM_SPAN_DATE        = 'span.date',
-        DOM_CLOSE_BUTTON     = '.overlay-container wz-button[aria-label="Close"]';
-    function betaDOM() {
-        DOM_SEND_BUTTON      = '.overlay-container .problem-edit div[class^="container"] .body .conversation form[class^="newCommentForm"] wz-button[class^="sendButton"]',
+    let DOM_SEND_BUTTON      = '.overlay-container .problem-edit div[class^="container"] .body .conversation form[class^="newCommentForm"] wz-button[class^="sendButton"]',
         DOM_COMMENT_LIST     = '.overlay-container .problem-edit div[class^="container"] .body .conversation div[class^="conversationView"] wz-list',
         DOM_NEW_COMMENT_TEXT = '.overlay-container .problem-edit div[class^="container"] .body .conversation wz-textarea',
         DOM_NEW_COMMENT_FORM = '.overlay-container .problem-edit div[class^="container"] .body .conversation form[class^="newCommentForm"]',
@@ -102,7 +93,6 @@
         DOM_SPAN_DATE        = 'span[class^="date"]',
         DOM_CLOSE_BUTTON     = '.overlay-container wz-button[aria-label="Close"]';
 
-    }
     // eslint-disable-next-line no-nested-ternary
     const _SCRIPT_SHORT_NAME = `URC-E${(GM_info.script.name.includes('beta') ? ' β' : GM_info.script.name.includes('(DEV)') ? ' Ω' : '')}`,
         _SCRIPT_LONG_NAME = GM_info.script.name,
@@ -115,7 +105,7 @@
         _BETA_DL_URL = 'YUhSMGNITTZMeTluY21WaGMzbG1iM0pyTG05eVp5OXpZM0pwY0hSekx6TTNOelEyTkMxM2JXVXRkWEpqYjIxdFpXNTBjeTFsYm1oaGJtTmxaQzFpWlhSaEwyTnZaR1V2VjAxRkxWVlNRMjl0YldWdWRITXRSVzVvWVc1alpXUXVkWE5sY2k1cWN3PT0=',
         _ALERT_UPDATE = true,
         _SCRIPT_VERSION = GM_info.script.version.toString(),
-        _SCRIPT_VERSION_CHANGES = ['CHANGE: More efficient fetch of UR details','FIX: Wait for data ready before checking auto reminders, etc.','CHANGE: More SDK migration.'],
+        _SCRIPT_VERSION_CHANGES = ['FIX: WME Compatibility.','CHANGE: More efficient fetch of UR details.','FIX: Wait for data ready before checking auto reminders, etc.','CHANGE: More SDK migration.'],
         _MIN_VERSION_AUTOSWITCH = '2019.01.11.01',
         _MIN_VERSION_COMMENTLISTS = '2018.01.01.01',
         _MIN_VERSION_COMMENTS = '2019.03.01.01',
@@ -6103,9 +6093,7 @@
         if (_initError && !structureOnly)
             return Promise.resolve();
         logDebug('Initializing GUI.');
-        if (window.location.href.indexOf("//beta.waze") !== -1) {
-            betaDOM();
-        }
+
         injectCss();
         if (!document.getElementById('urceDiv')) {
             const disableUrMarkerPopups = () => {
