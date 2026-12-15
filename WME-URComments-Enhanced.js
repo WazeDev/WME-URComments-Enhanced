@@ -111,7 +111,7 @@
         _MIN_VERSION_COMMENTS = '2019.03.01.01',
         _MIN_VERSION_RESTRICTIONS = '2018.03.08.01',
         _MIN_VERSION_TRANSLATIONS = '2019.08.16.01',
-        _DEBUG = _SCRIPT_SHORT_NAME.includes('β') || _SCRIPT_SHORT_NAME.includes('Ω') || true,
+        _DEBUG = _SCRIPT_SHORT_NAME.includes('β') || _SCRIPT_SHORT_NAME.includes('Ω') || false,
         _LOAD_BEGIN_TIME = performance.now(),
         _STATIC_ONLY_USERS = ['itzwolf'],
         _IGNORED_USER_IDS = [2218201706], //Map_Team
