@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name        WME URComments-Enhanced
 // @namespace   https://greasyfork.org/users/166843
-// @version     2026.12.15.01
+// @version     2026.12.19.01
 // @description URComments-Enhanced (URC-E) handle WME update requests more quickly and efficiently. Also adds many UR filtering options, ability to change the markers, and more!
 // @grant       GM_xmlhttpRequest
 // @match       https://beta.waze.com/*editor*
@@ -105,7 +105,7 @@
         _BETA_DL_URL = 'YUhSMGNITTZMeTluY21WaGMzbG1iM0pyTG05eVp5OXpZM0pwY0hSekx6TTNOelEyTkMxM2JXVXRkWEpqYjIxdFpXNTBjeTFsYm1oaGJtTmxaQzFpWlhSaEwyTnZaR1V2VjAxRkxWVlNRMjl0YldWdWRITXRSVzVvWVc1alpXUXVkWE5sY2k1cWN3PT0=',
         _ALERT_UPDATE = true,
         _SCRIPT_VERSION = GM_info.script.version.toString(),
-        _SCRIPT_VERSION_CHANGES = ['FIX: WME Compatibility.','CHANGE: More efficient fetch of UR details.','FIX: Wait for data ready before checking auto reminders, etc.','CHANGE: More SDK migration.'],
+        _SCRIPT_VERSION_CHANGES = ['FIX: Some filter options caused an error.','CHANGE: $URTYPE$ text.','CHANGE: better info on sheet load errors'],
         _MIN_VERSION_AUTOSWITCH = '2019.01.11.01',
         _MIN_VERSION_COMMENTLISTS = '2018.01.01.01',
         _MIN_VERSION_COMMENTS = '2019.03.01.01',
@@ -165,6 +165,20 @@
             style: document.createElement('style'),
             textarea: document.createElement('textarea'),
             ul: document.createElement('ul')
+        },
+        _typeToId = {
+            BLOCKED_ROAD: 19,
+            INCORRECT_ADDRESS: 7,
+            INCORRECT_GENERAL_ERROR: 10,
+            INCORRECT_JUNCTION: 12,
+            INCORRECT_MISSING_ROUNDABOUT: 9,
+            INCORRECT_ROUTE: 8,
+            INCORRECT_TURN: 6,
+            MISSING_BRIDGE_OVERPASS: 13,
+            MISSING_EXIT: 15,
+            MISSING_ROAD: 16,
+            TURN_NOT_ALLOWED: 11,
+            WRONG_DRIVING_DIRECTIONS: 14
         },
         _overflowUrsUrls = [],
         _restrictions = {},
@@ -349,6 +363,86 @@
             const ms = `${t.getMilliseconds()}`.padStart(3, "0");
             log(`${h}:${m}:${s}.${ms} ${message}`, data);
         }
+    }
+    function formatXhrError(res, label = 'Request error') {
+        if (!res)
+            return label;
+        const details = [];
+        if (typeof res.status !== 'undefined')
+            details.push(`status ${res.status}`);
+        if (res.statusText)
+            details.push(res.statusText);
+        if (res.finalUrl)
+            details.push(res.finalUrl);
+        if (res.responseText) {
+            try {
+                const parsed = JSON.parse(res.responseText);
+                if (parsed?.error?.message)
+                    details.push(parsed.error.message);
+            }
+            catch (e) {
+                // Ignore JSON parsing issues and keep collected request metadata only.
+            }
+        }
+        return `${label}${details.length > 0 ? `: ${details.join(' | ')}` : ''}`;
+    }
+
+    function requestWithReferrerFallback(options) {
+        const { url, method = 'GET', headers = {}, onload, onerror } = options;
+        const shouldFallback = (res) => {
+            const body = res?.responseText || '';
+            return (res?.status === 403) && (/referer\s*<empty>/i.test(body) || /requests from referer/i.test(body));
+        };
+        const fetchFallback = async (originalRes, routeTo) => {
+            try {
+                const pageWindow = (typeof unsafeWindow !== 'undefined') ? unsafeWindow : window;
+                // Referer is a forbidden header in fetch; use page context to inherit normal browser referrer behavior.
+                const safeHeaders = { ...headers };
+                delete safeHeaders.Referer;
+                delete safeHeaders.referer;
+                const response = await pageWindow.fetch(url, {
+                    method,
+                    headers: safeHeaders,
+                    credentials: 'omit'
+                });
+                const responseText = await response.text();
+                const fallbackRes = {
+                    status: response.status,
+                    statusText: response.statusText,
+                    responseText,
+                    finalUrl: response.url || url
+                };
+                onload(fallbackRes);
+            }
+            catch (fetchErr) {
+                const fallbackErr = {
+                    status: 0,
+                    statusText: fetchErr?.message || 'fetch failed',
+                    finalUrl: url,
+                    responseText: ''
+                };
+                if (typeof onerror === 'function') {
+                    onerror(fallbackErr);
+                } else if (typeof routeTo === 'function') {
+                    routeTo(fallbackErr);
+                }
+            }
+        };
+        GM_xmlhttpRequest({
+            url,
+            method,
+            headers,
+            onload(res) {
+                if (shouldFallback(res)) {
+                    fetchFallback(res, onerror);
+                    return;
+                }
+                onload(res);
+            },
+            onerror(res) {
+                fetchFallback(res, onerror);
+            }
+        });
     }
 
     function dynamicSort(property) {
@@ -1975,8 +2069,11 @@
                 else
                     text = text.replaceAll('$CUSTOMTAGLINE$', '');
             }
-            if (text.includes('$URTYPE$'))
-                text = text.replaceAll('$URTYPE$', urObj.updateRequestType);
+            if (text.includes('$URTYPE$')) {
+                let id = 10;
+                if (_typeToId.hasOwnProperty(urObj.updateRequestType)) id = _typeToId[urObj.updateRequestType];
+                text = text.replaceAll('$URTYPE$', I18n.t('update_requests.types.' + id.toString()));
+            }
             if (text.includes('$PERMALINK$')) {
                 if (urObj) {
                     // 2024.03.21: The location object changed in previous version of WME, but URC-E wasn't fixed for it until now.
@@ -3274,7 +3371,7 @@
                 const urId = getID(chunk[idx]),
                     urSessionsObj = urSessions[urId];
                 if (urSessionsObj) {
-                    const comments = urSessionsObj.comments; //getAttribute('comments');
+                    const comments = urSessionsObj.comments;
                     for (let ic=0; ic<comments.length; ic++) {
                         let cm = comments[ic];
                         if (!cm.userName) { cm.userName = W.model.users.getObjectById(cm.userID)?.attributes.userName; }
@@ -3475,10 +3572,10 @@
                     if ((_settings.hideWaiting && urceData.waiting)
                         || (_settings.hideUrsCloseNeeded && urceData.needsClosed)
                         || (_settings.hideUrsReminderNeeded && urceData.needsReminder)
-                        || (_settings.hideByStatusOpen && chunk[idx].getOpenState())
-                        || (_settings.hideByStatusClosed && !chunk[idx].getOpenState())
-                        || (_settings.hideByStatusNotIdentified && (chunk[idx].getResolutionState() === 1))
-                        || (_settings.hideByStatusSolved && (chunk[idx].getResolutionState() === 0))
+                        || (_settings.hideByStatusOpen && chunk[idx].isOpen)
+                        || (_settings.hideByStatusClosed && !chunk[idx].isOpen)
+                        || (_settings.hideByStatusNotIdentified && (chunk[idx].resolutionState == 'not-identified'))
+                        || (_settings.hideByStatusSolved && (chunk[idx].resolutionState == 'solved'))
                         || (_settings.hideByStatusClosedBy && urceData.hideByStatusClosedBy)
                         // Types
                         || (_settings.hideByTypeBlockedRoad && (chunk[idx].updateRequestType == 'BLOCKED_ROAD' /*19*/))
@@ -3516,12 +3613,12 @@
                         || (_settings.hideByAgeOfSubmissionLessThan && (urceData.driveDaysOld < _settings.hideByAgeOfSubmissionLessThanDaysOld))
                         || (_settings.hideByAgeOfSubmissionMoreThan && (urceData.driveDaysOld > _settings.hideByAgeOfSubmissionMoreThanDaysOld))
                         // Following, description, comments
-                        || (_settings.hideFollowing && urSessionsObj.getAttribute('isFollowing'))
-                        || (_settings.hideNotFollowing && !urSessionsObj.getAttribute('isFollowing'))
+                        || (_settings.hideFollowing && chunk[idx]?.isStarred)
+                        || (_settings.hideNotFollowing && !chunk[idx]?.isStarred)
                         || (_settings.hideWithDescription
-                            && (chunk[idx]?.getAttribute('description')?.length > 0) && (chunk[idx].getAttribute('description') !== ''))
+                            && (chunk[idx]?.description?.length > 0) && (chunk[idx].description !== ''))
                         || (_settings.hideWithoutDescription
-                            && (!chunk[idx]?.getAttribute('description') || (chunk[idx]?.getAttribute('description')?.length === 0) || (chunk[idx]?.getAttribute('description') === '')))
+                            && (!chunk[idx]?.description || (chunk[idx]?.description?.length === 0) || (chunk[idx]?.description === '')))
                         || (_settings.hideWithCommentsFromMe && (urceData.commentsByMe))
                         || (_settings.hideWithoutCommentsFromMe && (!urceData.commentsByMe))
                         || (_settings.hideLastCommentByMe && (urceData.lastCommentBy === _wmeUserName))
@@ -4383,7 +4480,7 @@
             commentListIdx = (isNaN(commentListIdx)) ? _settings.commentList : commentListIdx;
             const commentListInfo = getCommentListInfo(commentListIdx);
             logDebug(`Beginning comment list async for comment list: ${commentListInfo.name}`);
-            GM_xmlhttpRequest({
+            requestWithReferrerFallback({
                 url: `https://sheets.googleapis.com/v4/spreadsheets/${((commentListIdx === 1001) ? _settings.customSsId : dec(_URCE_SPREADSHEET_ID))}/values/${commentListInfo.gSheetRange}?key=${dec(_URCE_API_KEY)}`,
                 headers: _fetchHeaders,
                 method: 'GET',
@@ -4768,8 +4865,19 @@
 
     function handleError(err) {
         const divElemRoot = createElem('div', { class: 'URCE-divLoading' });
-        if (err.message?.includes('|') > -1) {
-            const [reason, version] = err.message.split('|');
+        let errMessage = (typeof err === 'string') ? err : (err?.message || '');
+        if (!errMessage && (typeof err === 'object')) {
+            try {
+                errMessage = JSON.stringify(err);
+            }
+            catch (e) {
+                errMessage = String(err);
+            }
+        }
+        if (errMessage === '[object Object]')
+            errMessage = formatXhrError(err, 'Unexpected error');
+        if (errMessage.includes('|')) {
+            const [reason, version] = errMessage.split('|');
             if ((reason === 'updateRequired') || (reason === 'spreadsheetUpdateRequired')) {
                 const scriptLink = createElem('a', {
                         href: _IS_BETA_VERSION ? dec(_BETA_DL_URL) : _PROD_DL_URL, target: '_blank', textContent: _IS_BETA_VERSION ? dec(_BETA_DL_URL) : _PROD_DL_URL
@@ -4788,6 +4896,10 @@
         }
         else {
             divElemRoot.appendChild(createElem('div', { textContent: (err.commentList === 1001) ? I18n.t('urce.prompts.CustomGSheetLoadError') : I18n.t('urce.common.ErrorGeneric') }));
+            if (errMessage.length > 0) {
+                divElemRoot.appendChild(createElem('br'));
+                divElemRoot.appendChild(createElem('div', { textContent: `Details: ${errMessage}` }));
+            }
         }
         logError(divElemRoot.textContent);
         _commentListLoaded = false;
@@ -6187,7 +6299,7 @@
                     resolve();
                 }
             };
-            GM_xmlhttpRequest({
+            requestWithReferrerFallback({
                 url: `https://sheets.googleapis.com/v4/spreadsheets/${dec(_URCE_SPREADSHEET_ID)}/values/CommentLists!A3:G?key=${dec(_URCE_API_KEY)}`,
                 headers: _fetchHeaders,
                 method: 'GET',
@@ -6240,12 +6352,12 @@
                         }
                     }
                     else {
-                        errorText = errorText || res;
+                        errorText = errorText || formatXhrError(res, 'Comment list request failed');
                     }
                     postProcess(errorText);
                 },
                 onerror(res) {
-                    postProcess(`xmlhttpRequest error: ${JSON.stringify(res)}`);
+                    postProcess(formatXhrError(res, 'Comment list request failed'));
                 }
             });
         });
@@ -6255,12 +6367,11 @@
         return new Promise((resolve, reject) => {
             logDebug('Initializing auto switch setup.');
             const postProcess = function (errorText) {
-                if (!errorText || (errorText && _STATIC_ONLY_USERS.includes(sdk.State.getUserInfo().userName)))
+                if (errorText)
+                    logWarning(`Auto-switch setup unavailable: ${errorText}`);
                     resolve();
-                else
-                    reject(new Error(errorText));
             };
-            GM_xmlhttpRequest({
+            requestWithReferrerFallback({
                 url: `https://sheets.googleapis.com/v4/spreadsheets/${dec(_URCE_SPREADSHEET_ID)}/values/CommentLists_AutoSwitch!A3:ZZ?majorDimension=COLUMNS&key=${dec(_URCE_API_KEY)}`,
                 headers: _fetchHeaders,
                 method: 'GET',
@@ -6299,12 +6410,12 @@
                         }
                     }
                     else {
-                        errorText = errorText || res;
+                        errorText = errorText || formatXhrError(res, 'Auto-switch request failed');
                     }
                     postProcess(errorText);
                 },
                 onerror(res) {
-                    postProcess(`xmlhttpRequest error: ${JSON.stringify(res)}`);
+                    postProcess(formatXhrError(res, 'Auto-switch request failed'));
                 }
             });
         });
@@ -6314,12 +6425,11 @@
         return new Promise((resolve, reject) => {
             logDebug('Initializing restrictions.');
             const postProcess = function (errorText) {
-                if (!errorText || (errorText && _STATIC_ONLY_USERS.includes(sdk.State.getUserInfo().userName)))
+                if (errorText)
+                    logWarning(`Restrictions setup unavailable: ${errorText}`);
                     resolve();
-                else
-                    reject(new Error(errorText));
             };
-            GM_xmlhttpRequest({
+            requestWithReferrerFallback({
                 url: `https://sheets.googleapis.com/v4/spreadsheets/${dec(_URCE_SPREADSHEET_ID)}/values/Restrictions!A3:ZZ?majorDimension=COLUMNS&key=${dec(_URCE_API_KEY)}`,
                 headers: _fetchHeaders,
                 method: 'GET',
@@ -6368,12 +6478,12 @@
                         }
                     }
                     else {
-                        errorText = errorText || res;
+                        errorText = errorText || formatXhrError(res, 'Restrictions request failed');
                     }
                     postProcess(errorText);
                 },
                 onerror(res) {
-                    postProcess(`xmlhttpRequest error: ${JSON.stringify(res)}`);
+                    postProcess(formatXhrError(res, 'Restrictions request failed'));
                 }
             });
         });
@@ -6568,7 +6678,7 @@
                 });
             }
             /* END FIX */
-            GM_xmlhttpRequest({
+            requestWithReferrerFallback({
                 url: `https://sheets.googleapis.com/v4/spreadsheets/${dec(_URCE_SPREADSHEET_ID)}/values/Script_Translations!A3:AA?key=${dec(_URCE_API_KEY)}`,
                 headers: _fetchHeaders,
                 method: 'GET',
@@ -7140,12 +7250,12 @@
                             _needTranslation = true;
                     }
                     else {
-                        errorText = errorText || res;
+                        errorText = errorText || formatXhrError(res, 'Translations request failed');
                     }
                     postProcess(errorText);
                 },
                 onerror(res) {
-                    postProcess(`xmlhttpRequest error: ${JSON.stringify(res)}`);
+                    postProcess(formatXhrError(res, 'Translations request failed'));
                 }
             });
         });
