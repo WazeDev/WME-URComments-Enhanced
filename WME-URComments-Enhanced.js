@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name        WME URComments-Enhanced
 // @namespace   https://greasyfork.org/users/166843
-// @version     2026.12.19.01
+// @version     2026.12.21.01
 // @description URComments-Enhanced (URC-E) handle WME update requests more quickly and efficiently. Also adds many UR filtering options, ability to change the markers, and more!
 // @grant       GM_xmlhttpRequest
 // @match       https://beta.waze.com/*editor*
@@ -105,7 +105,7 @@
         _BETA_DL_URL = 'YUhSMGNITTZMeTluY21WaGMzbG1iM0pyTG05eVp5OXpZM0pwY0hSekx6TTNOelEyTkMxM2JXVXRkWEpqYjIxdFpXNTBjeTFsYm1oaGJtTmxaQzFpWlhSaEwyTnZaR1V2VjAxRkxWVlNRMjl0YldWdWRITXRSVzVvWVc1alpXUXVkWE5sY2k1cWN3PT0=',
         _ALERT_UPDATE = true,
         _SCRIPT_VERSION = GM_info.script.version.toString(),
-        _SCRIPT_VERSION_CHANGES = ['FIX: Some filter options caused an error.','CHANGE: $URTYPE$ text.','CHANGE: better info on sheet load errors'],
+        _SCRIPT_VERSION_CHANGES = ['FIX: more fixes.'],
         _MIN_VERSION_AUTOSWITCH = '2019.01.11.01',
         _MIN_VERSION_COMMENTLISTS = '2018.01.01.01',
         _MIN_VERSION_COMMENTS = '2019.03.01.01',
@@ -352,8 +352,14 @@
         });
 
     function log(message, data = '') { console.log(`${_SCRIPT_SHORT_NAME}:`, message, data); }
-    function logError(message, data = '') { console.error(`${_SCRIPT_SHORT_NAME}:`, new Error(message), data); }
-    function logWarning(message, data = '') { console.warn(`${_SCRIPT_SHORT_NAME}:`, message, data); }
+    function logError(message, data = '') {
+        if (message instanceof Error) console.error(`${_SCRIPT_SHORT_NAME}:`, message);
+        else console.error(`${_SCRIPT_SHORT_NAME}: ${message}`, data);
+    }
+    function logWarning(message, data = '') {
+        if (message instanceof Error) console.warn(`${_SCRIPT_SHORT_NAME}:`, message);
+        console.warn(`${_SCRIPT_SHORT_NAME}: ${message}`, data);
+    }
     function logDebug(message, data = '') {
         if (_DEBUG) {
             const t = new Date();
@@ -1245,6 +1251,7 @@
                 }
             }
             logDebug("reqSessions got " + c);
+            if (c < urIds.length) logWarning('rqSes ' + c + ' out of len ' + urIds.length);
         }
         catch (error) {
             logWarning(error);
@@ -1259,7 +1266,7 @@
             autoZoomOut();
         if (_settings.autoCloseUrPanel || _selUr.doubleClick) {
             logDebug("auto close dbl click");
-            await autoCloseUrPanel();
+            autoCloseUrPanel();
         }
         else {
             const ar = getMapUrsObjArr([_selUr.urId]);
@@ -1451,6 +1458,11 @@
             }
         }
         await updateUrceData(getMapUrsObjArr([_selUr.urId]));
+        const dat = _mapUpdateRequests[_selUr.urId];
+        if (!dat) {
+            window.setTimeout(handleUpdateRequestContainer, 100, e);
+            return;
+        }
         let domElement = await getDomElement('.overlay-container wz-card[class^="panel"].problem-edit div[class^="container"] div[class^="issuePanelHeader"] span[class^="subTitle"]');
         if (!domElement) {
             handleReadyError(true, true, 'handleUpdateRequestContainer', false, 'isDomElementReady: .subTitle');
@@ -1465,7 +1477,6 @@
         }
         const urObj = sdk.DataModel.MapUpdateRequests.getById({ mapUpdateRequestId: _selUr.urId });
         const urSessionsObj = await sdk.DataModel.MapUpdateRequests.getUpdateRequestDetails({ mapUpdateRequestId: _selUr.urId });
-        const dat = _mapUpdateRequests[_selUr.urId];
         if (!domElement.textContent.endsWith(')') && dat && dat.urceData)
             domElement.textContent += ` (${parseDaysAgo(dat.urceData.driveDaysOld)})`;
         if (urObj.description) {
@@ -1760,25 +1771,12 @@
         }
     }
 
-    async function autoCloseUrPanel() {
-        const areCommentsLoaded = await new Promise((resolve) => {
-            (function retry(tries, retryInt, maxNumTries) {
-                checkTimeout({ timeout: 'autoCloseUrPanel' });
-                if (tries > maxNumTries)
-                    resolve({ error: true });
-                else if (document.querySelector('.overlay-container wz-card[class^="panel"].problem-edit div[class^="container"] .body .problem-data .more-info')?.classList?.contains('loading') === false)
-                    resolve({ error: false });
-                else
-                    _timeouts.autoCloseUrPanel = window.setTimeout(retry, ++tries, retryInt, maxNumTries);
-            }(1, 10, 200));
-        });
-        if (areCommentsLoaded.error) {
-            handleReadyError(false, false, '', false, '');
-            return Promise.resolve();
-        }
-        logDebug("auto close - destroy editController");
-        W.problemsController.editController.destroy();
-        return Promise.resolve();
+    function autoCloseUrPanel() {
+        const panel = document.querySelector('#ISSUE_WINDOW_UPDATE_REQUEST');
+        const button = panel?.querySelector('wz-button[aria-label="Close"]')
+            || document.querySelector(DOM_CLOSE_BUTTON);
+        if (panel && button) button.click();
+        else if (panel) logWarning('UR close button not found.');
     }
 
     async function autoClickSendButton() {
@@ -2656,7 +2654,7 @@
                         //mapUrObj = W.model.mapUpdateRequests.getObjectById(markerId),
                         urObj = sdk.DataModel.MapUpdateRequests.getById({ mapUpdateRequestId: markerId }),
                         geo = urObj.geometry;
-                    logDebug('markerMouseDown ur geo',geo);
+                    //logDebug('markerMouseDown ur geo',geo);
                     if (geo.urceRealX)
                         x = geo.urceRealX;
                     else if (geo.realX)
@@ -2901,7 +2899,7 @@
             return;
         if (closeUrPanel) {
             logDebug("openUrPanel, closePanel=" + closeUrPanel);
-            await autoCloseUrPanel();
+            autoCloseUrPanel();
         }
         const t = (_settings.replaceNextWithDoneButton)
             ? { showNext: false, nextButtonString: I18n.t('problems.panel.done') }
@@ -3156,7 +3154,7 @@
             if (marker && mUrObjUrceData?.urceData) {
                 if (filter
                     && _settings.enableUrceUrFiltering
-                    && (mUrObjUrceData.urceData.hideUr || (_settings.hideOutsideEditableArea && !mUrObj.canEdit()))
+                    && (mUrObjUrceData.urceData.hideUr || (_settings.hideOutsideEditableArea && !mUrObj.isEditable))
                     && (!((_selUr.urId === mUrObjUrId) && _settings.doNotHideSelectedUr))
                     && (!((mUrObjUrceData.urceData.tagType !== -1) && _settings.doNotFilterTaggedUrs))
                 ) {
@@ -3245,7 +3243,7 @@
                         let status;
                         if (customMarkersEnabledCheck()) {
                             if (mUrObjUrceData.urceData.customType > -1)
-                                status = addCustomMarker(mUrObjUrId, mUrObj.getOpenState(), mUrObjUrceData.urceData.customType, marker);
+                                status = addCustomMarker(mUrObjUrId, mUrObj.isOpen, mUrObjUrceData.urceData.customType, marker);
                             else
                                 status = removeCustomMarker(mUrObjUrId);
                         }
@@ -3553,9 +3551,9 @@
                                         waiting: true
                                     });
                                     const selectedUrId = W.map.getLayerByName('update_requests')?.features?.filter((feature) => feature.attributes?.wazeFeature?.isSelected)[0]?.attributes?.wazeFeature?.id || -1;
-                                    const ur = sdk.DataModel.MapUpdateRequests.getById({ mapUpdateRequestId: _selUr.urId });
-                                    logDebug(`Auto sent, selUR ${selectedUrId}, open stat for urId ${_selUr.urId} is ${ur.isOpen}`);
-                                    if (selectedUrId === _selUr.urId)
+                                    const ur = sdk.DataModel.MapUpdateRequests.getById({ mapUpdateRequestId: urId });
+                                    logDebug(`Auto sent, selUR ${selectedUrId}, open stat for urId ${urId} is ${ur?.isOpen}`);
+                                    if (selectedUrId === urId)
                                         reopenPanel = true;
                                     updateMarkersArr.push(chunk[idx]);
                                 }
